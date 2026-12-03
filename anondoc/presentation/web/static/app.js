@@ -14,6 +14,8 @@ const state = {
   selectedFile: null,
   busy: false,
   partial: false,
+  visualRedactionBlocked: false,
+  ocrSummary: null,
   // Defaults; replaced by the limits the backend publishes in /api/v1/health.
   limits: { maxBytes: 25 * 1024 * 1024, extensions: [".pdf", ".docx"] },
   activeCategoryFilter: "ALL",
@@ -60,8 +62,9 @@ function showMessage(el, text) {
 
 function setBusy(flag) {
   state.busy = flag;
-  [btnStart, btnClearFile, btnReanalyze, btnExecuteAnonymization, btnDownload, btnBackToUpload, btnReset]
+  [btnStart, btnClearFile, btnReanalyze, btnDownload, btnBackToUpload, btnReset]
     .forEach(b => { b.disabled = flag; });
+  btnExecuteAnonymization.disabled = flag || state.visualRedactionBlocked;
 }
 
 function formatBytes(n) {
@@ -89,6 +92,11 @@ const btnClearFile = document.getElementById("btnClearFile");
 const partialBanner = document.getElementById("partialBanner");
 const partialMessage = document.getElementById("partialMessage");
 const btnReanalyze = document.getElementById("btnReanalyze");
+const visualRedactionBanner = document.getElementById("visualRedactionBanner");
+const visualRedactionMessage = document.getElementById("visualRedactionMessage");
+const ocrSummaryPanel = document.getElementById("ocrSummaryPanel");
+const ocrSummaryChips = document.getElementById("ocrSummaryChips");
+const ocrPagesList = document.getElementById("ocrPagesList");
 const limitationsBox = document.getElementById("limitationsBox");
 const limitationsList = document.getElementById("limitationsList");
 const reviewError = document.getElementById("reviewError");
@@ -323,6 +331,86 @@ const PARTIAL_MESSAGES = {
 
 const CONFIDENCE_LABELS = { HIGH: "Alta", MEDIUM: "Media", LOW: "Baja" };
 
+const OCR_STATUS_META = {
+  digital: { label: "Texto digital", cls: "ocr-status-digital" },
+  existing_ocr: { label: "Capa OCR previa", cls: "ocr-status-existing" },
+  ocr_processed: { label: "Procesada con OCR", cls: "ocr-status-processed" },
+  ocr_low_confidence: { label: "OCR baja confianza", cls: "ocr-status-warning" },
+  ocr_required_unavailable: { label: "Requiere OCR (no disponible)", cls: "ocr-status-error" },
+  ocr_error: { label: "Error OCR", cls: "ocr-status-error" },
+  unreadable: { label: "Imagen ilegible", cls: "ocr-status-error" },
+  empty: { label: "Página vacía", cls: "ocr-status-empty" }
+};
+
+function renderOcrSummary(summary, blocked) {
+  state.ocrSummary = summary || null;
+  state.visualRedactionBlocked = !!blocked;
+
+  if (state.visualRedactionBlocked) {
+    const pages = (summary && Array.isArray(summary.scanned_or_visual_pages)) ? summary.scanned_or_visual_pages : [];
+    const suffix = pages.length ? ` (páginas: ${pages.join(", ")})` : "";
+    visualRedactionMessage.textContent =
+      `Este documento contiene páginas escaneadas o basadas en imágenes${suffix}. ` +
+      "El OCR local permite detectar y revisar datos personales, pero la anonimización visual irreversible sobre imágenes " +
+      "aún no está implementada. Por seguridad, la generación del documento anonimizado permanece bloqueada.";
+    visualRedactionBanner.hidden = false;
+    btnExecuteAnonymization.disabled = true;
+    btnExecuteAnonymization.title = "Bloqueado por seguridad: las páginas escaneadas requieren anonimización visual (Fase 2).";
+  } else {
+    visualRedactionBanner.hidden = true;
+    visualRedactionMessage.textContent = "";
+    btnExecuteAnonymization.disabled = state.busy;
+    btnExecuteAnonymization.title = "";
+  }
+
+  if (!summary || !Array.isArray(summary.pages) || summary.pages.length === 0) {
+    ocrSummaryPanel.hidden = true;
+    ocrSummaryChips.replaceChildren();
+    ocrPagesList.replaceChildren();
+    return;
+  }
+
+  const chips = [];
+  const addChip = (label, count, cls) => {
+    if (!count) return;
+    const span = el("span", `ocr-chip ${cls}`, `${label}: `);
+    span.appendChild(el("strong", "", String(count)));
+    chips.push(span);
+  };
+  addChip("Digital", (summary.digital_pages || []).length, "ocr-status-digital");
+  addChip("OCR procesado", (summary.ocr_processed_pages || []).length, "ocr-status-processed");
+  addChip("OCR previo", (summary.existing_ocr_pages || []).length, "ocr-status-existing");
+  addChip("OCR baja conf.", (summary.ocr_low_confidence_pages || []).length, "ocr-status-warning");
+  addChip("Requiere OCR", (summary.ocr_required_unavailable_pages || []).length, "ocr-status-error");
+  addChip("Problemas OCR", (summary.ocr_error_pages || []).length + (summary.unreadable_pages || []).length, "ocr-status-error");
+  addChip("Vacías", (summary.empty_pages || []).length, "ocr-status-empty");
+  ocrSummaryChips.replaceChildren(...chips);
+
+  const items = summary.pages.map(p => {
+    const li = document.createElement("li");
+    li.className = "ocr-page-item";
+    if (p.reason) li.title = p.reason;
+
+    li.appendChild(el("span", "ocr-page-num", `Pág. ${p.page_number}`));
+    const meta = OCR_STATUS_META[p.status] || { label: p.status, cls: "ocr-status-empty" };
+    li.appendChild(el("span", `ocr-page-badge ${meta.cls}`, meta.label));
+
+    if (typeof p.average_confidence === "number") {
+      li.appendChild(el("span", "ocr-page-conf", `${Math.round(p.average_confidence * 100)}%`));
+    }
+    if (p.requires_ocr && !p.ocr_applied) {
+      li.appendChild(el("span", "ocr-page-badge ocr-status-warning", "Requiere OCR"));
+    }
+    if (p.needs_manual_review) {
+      li.appendChild(el("span", "badge-review", "Revisión manual"));
+    }
+    return li;
+  });
+
+  ocrPagesList.replaceChildren(...items);
+  ocrSummaryPanel.hidden = false;
+}
+
 function renderReviewView(data) {
   state.entities = data.entities || [];
   state.categories = data.categories_found || [];
@@ -340,8 +428,12 @@ function renderReviewView(data) {
   partialAckRow.hidden = !state.partial;
   partialAck.checked = false;
 
-  // The partial warning already has its own banner.
-  const notes = (data.limitations || []).filter(l => !l.startsWith("ANÁLISIS PARCIAL"));
+  renderOcrSummary(data.ocr_summary, data.visual_redaction_blocked);
+
+  // The partial warning and visual redaction block already have their own banners.
+  const notes = (data.limitations || []).filter(
+    l => !l.startsWith("ANÁLISIS PARCIAL") && !l.startsWith("SEGURIDAD FASE 1")
+  );
   limitationsList.replaceChildren(...notes.map(n => {
     const li = document.createElement("li");
     li.textContent = n;
@@ -417,6 +509,11 @@ function buildEntityRow(entity) {
   tdText.appendChild(ctx);
 
   const tdOrigin = document.createElement("td");
+  if (!entity.is_manual && entity.content_origin === "ocr") {
+    const pct = typeof entity.ocr_confidence === "number" ? ` ${Math.round(entity.ocr_confidence * 100)}%` : "";
+    const ocrCls = entity.requires_manual_review ? "badge-ocr badge-ocr-warn" : "badge-ocr";
+    tdOrigin.appendChild(el("span", ocrCls, `OCR${pct}`));
+  }
   tdOrigin.appendChild(el("div", "cell-origin", entity.is_manual ? "Manual" : (entity.validation_details || "—")));
 
   const tdLoc = el("td", "", entity.page_or_section);
@@ -424,7 +521,7 @@ function buildEntityRow(entity) {
   const tdConf = document.createElement("td");
   tdConf.appendChild(el("span", `badge-confidence ${CONFIDENCE_LABELS[entity.confidence] ? entity.confidence : ""}`,
     CONFIDENCE_LABELS[entity.confidence] || entity.confidence));
-  if (!entity.is_manual && entity.confidence !== "HIGH") {
+  if (!entity.is_manual && (entity.confidence !== "HIGH" || entity.requires_manual_review)) {
     tdConf.appendChild(el("span", "badge-review", "Revisar"));
   }
 
@@ -538,6 +635,14 @@ btnAddManual.addEventListener("click", () => {
 btnExecuteAnonymization.addEventListener("click", async () => {
   if (state.busy) return;
   showMessage(reviewError, "");
+
+  if (state.visualRedactionBlocked) {
+    showMessage(
+      reviewError,
+      "La anonimización está bloqueada para documentos con páginas escaneadas porque aún no existe anonimización visual irreversible."
+    );
+    return;
+  }
 
   if (state.partial && !partialAck.checked) {
     showMessage(reviewError, "Debe confirmar que comprende que el análisis fue parcial antes de anonimizar.");
@@ -656,10 +761,15 @@ function resetToUpload() {
   state.currentFormat = "";
   state.entities = [];
   state.partial = false;
+  state.visualRedactionBlocked = false;
+  state.ocrSummary = null;
   state.selectedFile = null;
   fileInput.value = "";
   fileCard.hidden = true;
   uploadProgress.hidden = true;
+  visualRedactionBanner.hidden = true;
+  ocrSummaryPanel.hidden = true;
+  btnExecuteAnonymization.disabled = false;
   dropZone.hidden = false;
   showMessage(uploadError, "");
   showMessage(reviewError, "");

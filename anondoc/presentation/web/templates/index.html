@@ -79,7 +79,7 @@
       <div class="alert alert-warning limits-notice" role="note">
         <strong>Limitaciones del sistema</strong>
         <ul>
-          <li>Los PDF compuestos únicamente por imágenes no tienen OCR: su texto no puede detectarse ni anonimizarse.</li>
+          <li>Los PDF escaneados se analizan con OCR local para detectar y revisar datos personales, pero la anonimización visual sobre imágenes aún no está disponible (su exportación se bloquea por seguridad).</li>
           <li>Un análisis parcial no equivale a una anonimización completa.</li>
           <li>La detección automática puede producir falsos positivos y falsos negativos.</li>
           <li>Revise siempre los resultados antes de utilizar o distribuir el documento.</li>
@@ -126,6 +126,17 @@
         <strong>Análisis parcial</strong>
         <p id="partialMessage"></p>
         <button id="btnReanalyze" type="button" class="btn btn-outline btn-sm">Reintentar análisis</button>
+      </div>
+      <div id="visualRedactionBanner" class="alert alert-danger" role="alert" hidden>
+        <strong>Anonimización visual no disponible para documentos escaneados</strong>
+        <p id="visualRedactionMessage"></p>
+      </div>
+      <div id="ocrSummaryPanel" class="ocr-summary-panel" aria-label="Estado de extracción y OCR por página" hidden>
+        <div class="ocr-summary-header">
+          <strong>Estado de extracción y OCR por página</strong>
+          <div id="ocrSummaryChips" class="ocr-summary-chips"></div>
+        </div>
+        <ul id="ocrPagesList" class="ocr-pages-list"></ul>
       </div>
       <div id="limitationsBox" class="alert alert-info" hidden>
         <strong>Avisos del análisis</strong>

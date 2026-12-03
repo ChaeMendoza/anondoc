@@ -777,6 +777,96 @@ body {
 
 .result-success-icon.partial { background: var(--warning-bg); color: var(--warning); }
 
+/* ---- OCR page status & badges ---- */
+.ocr-summary-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
+  margin: 0.85rem 0 1rem;
+}
+
+.ocr-summary-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+  font-size: 0.85rem;
+}
+
+.ocr-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.ocr-chip {
+  font-size: 0.72rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 4px;
+  border: 1px solid transparent;
+}
+
+.ocr-pages-list {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.ocr-page-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.75rem;
+}
+
+.ocr-page-num {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ocr-page-conf {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+
+.ocr-page-badge,
+.badge-ocr {
+  display: inline-block;
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 0.12rem 0.4rem;
+  border-radius: 4px;
+}
+
+.badge-ocr {
+  margin-bottom: 0.25rem;
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid rgba(14, 165, 233, 0.3);
+}
+
+.badge-ocr-warn {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.ocr-status-digital { background: var(--success-bg); color: var(--success); border-color: rgba(16, 185, 129, 0.25); }
+.ocr-status-processed { background: var(--info-bg); color: var(--info); border-color: rgba(14, 165, 233, 0.25); }
+.ocr-status-existing { background: rgba(139, 92, 246, 0.14); color: #c4b5fd; border-color: rgba(139, 92, 246, 0.3); }
+.ocr-status-warning { background: var(--warning-bg); color: var(--warning); border-color: rgba(245, 158, 11, 0.3); }
+.ocr-status-error { background: var(--danger-bg); color: var(--danger); border-color: rgba(239, 68, 68, 0.3); }
+.ocr-status-empty { background: var(--bg-card); color: var(--text-muted); border-color: var(--border-color); }
+
 @media (max-width: 900px) {
   .review-layout { grid-template-columns: 1fr; }
   .footer-container { flex-direction: column; gap: 0.25rem; }
