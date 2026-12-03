@@ -23,8 +23,9 @@ AnonDoc es una aplicación web y API REST diseñada para que cualquier persona u
 
 ## 🌟 Características Principales
 
-- **Procesamiento 100% Local y Privado:** No envía documentos ni datos a proveedores en la nube o LLMs externos. Todo el análisis se ejecuta en el servidor.
-- **Redacción Nativa Irreversible en PDF:** A diferencia de visores que colocan rectángulos negros sobre el texto, AnonDoc utiliza las corrientes de redacción nativas de PyMuPDF, eliminando físicamente los objetos de texto y caracteres del PDF.
+- **Procesamiento 100% Local y Privado:** No envía documentos ni datos a proveedores en la nube o LLMs externos. Todo el análisis (incluido OCR) se ejecuta localmente en el servidor.
+- **OCR Local Selectivo por Página (Fase 1):** Detecta inteligentemente qué páginas PDF contienen texto digital, cuáles ya poseen una capa OCR aprovechable, cuáles están vacías y cuáles requieren OCR local (Tesseract 5 en español), conservando coordenadas en el espacio del PDF original y niveles de confianza.
+- **Redacción Nativa Irreversible en PDF Digital:** A diferencia de visores que colocan rectángulos negros sobre el texto, AnonDoc utiliza las corrientes de redacción nativas de PyMuPDF, eliminando físicamente los objetos de texto y caracteres del PDF digital. *(Nota: la anonimización visual sobre imágenes escaneadas se bloquea por seguridad hasta la Fase 2).*
 - **Anonimización Estructural en DOCX:** Recorre párrafos, tablas, encabezados, pies de página y limpia los metadatos *core* del documento (autores, comentarios, revisiones).
 - **Enfoque Human-in-the-Loop:** Interfaz web minimalista y moderna que permite activar/desactivar detecciones, corregir falsos positivos y añadir datos manualmente antes de compilar el archivo definitivo.
 - **Múltiples Estrategias:** Soporta Redacción (`[DATO ANONIMIZADO]`), Seudonimización consistente (`PERSONA_001`, `CEDULA_001`) y Enmascaramiento (`u*****@correo.com`, `********05`).
@@ -48,15 +49,16 @@ flowchart TD
     end
 
     subgraph Domain ["Domain Layer (Pure Business Rules)"]
-        Entities["PIIEntity, DocumentJob, Enums"]
+        Entities["PIIEntity, DocumentJob, OCRResult, ExtractedRegion"]
         Validators["Algoritmos (Módulo 10 Cédula, RUC, Luhn, IPv4)"]
-        Interfaces["IDocumentExtractor, IPIIDetector, IDocumentAnonymizer"]
+        Interfaces["IDocumentExtractor, IOCRProvider, IPIIDetector, IDocumentAnonymizer"]
     end
 
     subgraph Infrastructure ["Infrastructure Layer"]
-        PDF["PDFEngine (PyMuPDF Native Redaction)"]
+        PDF["PDFEngine (PyMuPDF + Clasificación por Página)"]
+        OCR["OCR Local (PageAnalyzer, TesseractOCRProvider, Coordenadas)"]
         DOCX["DOCXEngine (python-docx Surgical Run Replacement)"]
-        Detector["HybridPIIDetector (Regex + Algoritmos + Context)"]
+        Detector["HybridPIIDetector / CompositePIIDetector (+ GLiNER opcional)"]
         Storage["SecureStorageService (Magic Bytes, Zip Bomb, Purge)"]
     end
 
@@ -64,6 +66,7 @@ flowchart TD
     Application --> Domain
     Application --> Infrastructure
     Infrastructure --> Domain
+    PDF --> OCR
 ```
 
 ---
@@ -118,6 +121,12 @@ Resumen de controles (detalle, auditoría y riesgos residuales en [SECURITY.md](
 
 ### Requisitos del Sistema
 - **Python:** 3.11 o 3.12.
+- **Motor OCR local (recomendado para PDFs escaneados):** Tesseract OCR 5 con datos de idioma español (`tesseract-ocr` y `tesseract-ocr-spa`).
+
+```bash
+# Ubuntu / Debian (opcional en host; ya incluido en el Dockerfile)
+sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-spa
+```
 
 ### Instalación Local
 ```bash
@@ -146,6 +155,15 @@ La aplicación estará disponible de inmediato en:
 - **Documentación OpenAPI:** desactivada por defecto; actívela solo en desarrollo con `ANONDOC_ENABLE_DOCS=true` (`/docs`).
 
 **Motor semántico local (GLiNER, opcional):** por defecto solo se usan las reglas deterministas. Para activar el motor híbrido ejecute con `ANONDOC_ENABLE_GLINER=true` (requiere el paquete `gliner` y el modelo en caché local; use `HF_HUB_OFFLINE=1` para impedir descargas). Si GLiNER está ocupado, falla o no está disponible, el análisis se marca como **parcial** y la interfaz lo advierte.
+
+**OCR local (Fase 1, habilitado por defecto cuando Tesseract está instalado):** el análisis clasifica cada página PDF de forma individual y solo invoca OCR en páginas escaneadas o mixtas (reutilizando capas OCR preexistentes y omitiendo páginas digitales y vacías). Variables configurables:
+- `ANONDOC_ENABLE_OCR=true` (activar/desactivar OCR local)
+- `ANONDOC_OCR_ENGINE=tesseract` (motor por defecto; arquitectura extensible vía `IOCRProvider`)
+- `ANONDOC_OCR_LANG=spa` (idioma Tesseract)
+- `ANONDOC_OCR_DPI=200` (resolución de renderizado acotada por `ANONDOC_OCR_MAX_PIXELS`)
+- `ANONDOC_OCR_PAGE_TIMEOUT=20` (timeout por página en segundos)
+- `ANONDOC_OCR_CONFIDENCE_THRESHOLD=0.65` (umbral por debajo del cual las detecciones se marcan como baja confianza / revisión manual)
+- `ANONDOC_OCR_THREADS=1` (límite de hilos OpenMP para respetar las cuotas del worker aislado)
 
 ---
 
@@ -197,8 +215,8 @@ Las pruebas de seguridad (`tests/test_security.py`) cubren validación de archiv
 
 ## ⚠️ Limitaciones Conocidas
 
-1. **PDFs Escaneados:** Si un PDF consiste exclusivamente en imágenes escaneadas sin una capa de texto OCR preexistente, el sistema alertará que la página contiene una imagen sin texto seleccionable.
+1. **Anonimización Visual de PDFs Escaneados (Fase 2 pendiente):** En la Fase 1, el OCR local permite extraer texto, conservar coordenadas en espacio PDF, detectar PII y revisar hallazgos en PDFs escaneados y mixtos; sin embargo, todavía **no** existe redacción visual irreversible sobre imágenes rasterizadas. Por seguridad (*fail-closed*), AnonDoc advierte esta condición y **bloquea la exportación anonimizada** (HTTP `422`) de documentos que contengan páginas escaneadas o basadas en imágenes.
 2. **Textos en Curvas Vectoriales:** Textos convertidos a curvas o trazados vectoriales gráficos (por ejemplo en logotipos de cabecera) no son reconocidos como caracteres de texto por los extractores de flujo.
-3. **Imágenes con Texto Incrustado:** AnonDoc anonimiza flujos de texto, metadatos y tablas; no realiza OCR en imágenes fotográficas incrustadas en el cuerpo del documento por defecto para mantener un bajo consumo de memoria.
+3. **Imágenes Incrustadas en Páginas Digitales / DOCX:** En páginas digitales con texto nativo y en documentos DOCX, las fotografías, firmas o logotipos incrustados no se someten a OCR ni se alteran visualmente.
 4. **Aislamiento parcial:** el worker tiene límites de recursos pero no aislamiento de red ni sandbox de syscalls; ver [SECURITY.md](SECURITY.md).
 5. **Estado en memoria:** los trabajos viven en un solo proceso; no hay escalado horizontal ni persistencia.

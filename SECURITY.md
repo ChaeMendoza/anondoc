@@ -27,6 +27,8 @@ Este documento resume la auditoría realizada, los controles implementados, lo p
 - Validación de formato por firma real y coherencia con la extensión; límites configurables (`ANONDOC_MAX_*`), ver `anondoc/config.py`.
 - Worker en subproceso (`python -s -P -m anondoc.worker`) con entorno mínimo, `setsid`, `RLIMIT_AS/CPU/FSIZE/NOFILE/CORE`, timeout con kill del grupo de procesos y semáforo de concurrencia.
 - Redacción/sanitización y verificación posterior; si falla, no se entrega.
+- OCR 100% local (Tesseract 5 ejecutado dentro del worker aislado vía `stdin`/`stdout` en memoria, sin archivos de imagen temporales en disco, `OMP_THREAD_LIMIT=1`, timeout por página y sin registro de texto reconocido en logs).
+- Bloqueo *fail-closed* de anonimización (HTTP `422 visual_redaction_unsupported` y salvaguarda en `PDFEngine.anonymize`) para PDFs con páginas escaneadas o basadas en imágenes hasta que exista anonimización visual irreversible (Fase 2).
 - Directorio temporal 0700, archivos 0600, nombres internos (nunca el nombre del usuario), purga por TTL, al iniciar y al apagar.
 - Cabeceras: CSP, `nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store` en `/api`. Logs sin contenido ni PII; eventos de rechazo registrados sin datos del documento.
 - Contenedor no root, `read_only`, `cap_drop: ALL`, `no-new-privileges`, límites de memoria/CPU/PIDs, tmpfs, puerto solo en loopback.
@@ -42,8 +44,8 @@ Este documento resume la auditoría realizada, los controles implementados, lo p
 
 ## 4. Riesgos residuales
 
-- La detección de PII es heurística (regex + validadores): puede haber falsos negativos. La revisión humana es obligatoria.
-- No se analiza texto en imágenes (sin OCR), ni texto vectorizado; se avisa como limitación cuando se detectan imágenes.
+- La detección de PII es heurística (regex + validadores + OCR/GLiNER opcional): puede haber falsos negativos y errores de reconocimiento OCR. La revisión humana es obligatoria y las detecciones OCR de baja confianza nunca se presentan como verificadas.
+- La Fase 1 incorpora detección OCR local en PDFs escaneados, pero **no** anonimización visual sobre imágenes ni texto vectorizado; los documentos con páginas escaneadas se bloquean al intentar anonimizar para evitar entregar archivos con datos visibles.
 - `style-src 'unsafe-inline'` en la CSP por estilos inline estáticos de la interfaz.
 - La limitación de tasa usa la IP del cliente; detrás de un proxy verá la IP del proxy.
 - Los parsers (PyMuPDF, lxml) son código nativo: una vulnerabilidad 0-day podría comprometer el worker; por eso se aísla y se limita, pero sin aislamiento de red.
