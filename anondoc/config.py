@@ -28,6 +28,11 @@ class AppConfig:
     MAX_FILE_SIZE_BYTES: int = _env_int("ANONDOC_MAX_FILE_SIZE", 25 * 1024 * 1024)  # 25 MB
     MAX_PAGES_LIMIT: int = _env_int("ANONDOC_MAX_PAGES", 150)
     MAX_PDF_OBJECTS: int = _env_int("ANONDOC_MAX_PDF_OBJECTS", 200_000)
+    # Differentiated PDF raster image pixel limits (anti-decompression-bomb without blocking legitimate scans)
+    MAX_IMAGE_DIMENSION: int = _env_int("ANONDOC_MAX_IMAGE_DIMENSION", 32_768)
+    MAX_IMAGE_PIXELS_PER_IMAGE: int = _env_int("ANONDOC_MAX_IMAGE_PIXELS_PER_IMAGE", 40_000_000)
+    MAX_IMAGE_PIXELS_PER_PAGE: int = _env_int("ANONDOC_MAX_IMAGE_PIXELS_PER_PAGE", 50_000_000)
+    MAX_IMAGE_PIXELS: int = _env_int("ANONDOC_MAX_IMAGE_PIXELS", 2_500_000_000)
 
     # DOCX / ZIP limits
     MAX_DECOMPRESSED_RATIO: float = float(os.getenv("ANONDOC_MAX_ZIP_RATIO", "60"))
@@ -64,10 +69,19 @@ class AppConfig:
     OCR_CONFIDENCE_THRESHOLD: float = float(os.getenv("ANONDOC_OCR_CONFIDENCE_THRESHOLD", "0.65"))
     OCR_MIN_READABLE_CONFIDENCE: float = float(os.getenv("ANONDOC_OCR_MIN_READABLE_CONFIDENCE", "0.25"))
     OCR_THREADS: int = _env_int("ANONDOC_OCR_THREADS", 1)
+    OCR_BATCH_PAGES: int = _env_int("ANONDOC_OCR_BATCH_PAGES", 10)
+    MAX_ANALYSIS_TIMEOUT_SECONDS: int = _env_int("ANONDOC_MAX_ANALYSIS_TIMEOUT", 600)
+    OCR_ENABLE_OSD: bool = os.getenv("ANONDOC_OCR_ENABLE_OSD", "True").lower() in ("true", "1", "yes")
+
+    # Phase 2: Irreversible visual redaction on scanned/mixed PDFs
+    VISUAL_REDACTION_DPI: int = _env_int("ANONDOC_VISUAL_REDACTION_DPI", 200)
+    VISUAL_REDACTION_MARGIN_PTS: float = float(os.getenv("ANONDOC_VISUAL_REDACTION_MARGIN_PTS", "3.0"))
+    VISUAL_REDACTION_BATCH_PAGES: int = _env_int("ANONDOC_VISUAL_REDACTION_BATCH_PAGES", 5)
+    MAX_ANONYMIZE_TIMEOUT_SECONDS: int = _env_int("ANONDOC_MAX_ANONYMIZE_TIMEOUT", 900)
 
     @classmethod
     def ocr_settings(cls) -> dict:
-        """Serializable OCR runtime settings passed explicitly to the isolated worker."""
+        """Serializable OCR & visual-redaction runtime settings passed explicitly to the isolated worker."""
         return {
             "enabled": bool(cls.ENABLE_OCR),
             "engine": cls.OCR_ENGINE,
@@ -78,6 +92,9 @@ class AppConfig:
             "confidence_threshold": float(cls.OCR_CONFIDENCE_THRESHOLD),
             "min_readable_confidence": float(cls.OCR_MIN_READABLE_CONFIDENCE),
             "threads": int(cls.OCR_THREADS),
+            "enable_osd": bool(cls.OCR_ENABLE_OSD),
+            "visual_redaction_dpi": int(cls.VISUAL_REDACTION_DPI),
+            "visual_redaction_margin_pts": float(cls.VISUAL_REDACTION_MARGIN_PTS),
         }
 
     # Formats: real type is decided from content, never from client-provided MIME.

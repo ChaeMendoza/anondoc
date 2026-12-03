@@ -25,20 +25,20 @@ from anondoc.domain.entities import (
 )
 from anondoc.domain.interfaces import IDocumentAnonymizer, IDocumentExtractor, IOCRProvider
 from anondoc.infrastructure.anonymization.anonymizer import AnonymizationStrategyEngine
+from anondoc.infrastructure.anonymization.visual_redactor import (
+    VISUAL_CLASSIFICATIONS,
+    VisualPDFRedactor,
+    VisualRedactionError,
+    VisualRedactionVerifier,
+)
 from anondoc.infrastructure.ocr.coordinates import (
     bbox_overlap_ratio,
     compute_safe_render_dpi,
     image_bbox_to_pdf_bbox,
+    unrotate_image_bbox,
 )
 from anondoc.infrastructure.ocr.factory import build_ocr_provider
 from anondoc.infrastructure.ocr.page_analyzer import PageAnalyzer
-
-_UNREDACTABLE_CLASSIFICATIONS = {
-    PageClassification.SCANNED,
-    PageClassification.EXISTING_OCR,
-    PageClassification.MIXED,
-    PageClassification.UNREADABLE,
-}
 
 
 def _norm(text: str) -> str:
@@ -64,6 +64,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         self._ocr_config = defaults
         self.last_ocr_summary: Optional[Dict[str, Any]] = None
         self.last_limitations: List[str] = []
+        self.last_anonymize_details: Dict[str, Any] = {}
 
     def _get_ocr_provider(self) -> IOCRProvider:
         if self._ocr_provider is None:
@@ -82,9 +83,18 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         extracted = self.extract_document(file_path)
         return extracted["blocks"]
 
-    def extract_document(self, file_path: str) -> Dict[str, Any]:
+    def extract_document(
+        self,
+        file_path: str,
+        page_start: Optional[int] = None,
+        page_end: Optional[int] = None,
+        compact_regions: bool = False,
+    ) -> Dict[str, Any]:
         """
         Extracts text blocks page-by-page using structural classification and selective local OCR.
+        Optional [page_start, page_end) 0-based slice supports bounded batched worker execution.
+        When compact_regions=True (worker transport), omits redundant per-word image_bbox/text
+        while keeping pdf_bbox (pdf_points) and page-level dimensions intact.
         Returns {"blocks": [...], "ocr_summary": {...}, "limitations": [...]}.
         """
         doc = pymupdf.open(file_path)
@@ -92,6 +102,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         page_reports: List[PageOCRReport] = []
 
         ocr_enabled = bool(self._ocr_config.get("enabled", True))
+        enable_osd = bool(self._ocr_config.get("enable_osd", True))
         target_dpi = int(self._ocr_config.get("dpi", 200))
         max_pixels = int(self._ocr_config.get("max_pixels_per_page", 16_000_000))
         page_timeout = float(self._ocr_config.get("page_timeout_seconds", 20))
@@ -105,7 +116,11 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         provider_available = False
 
         try:
-            for page_idx in range(len(doc)):
+            total_doc_pages = len(doc)
+            start_idx = max(0, int(page_start)) if page_start is not None else 0
+            end_idx = min(total_doc_pages, int(page_end)) if page_end is not None else total_doc_pages
+
+            for page_idx in range(start_idx, end_idx):
                 page_num = page_idx + 1
                 page = doc[page_idx]
                 classification, metrics, reason = PageAnalyzer.analyze_page(page, page_num)
@@ -114,6 +129,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                 if classification == PageClassification.DIGITAL:
                     page_text = (page.get_text("text") or "").strip()[:max_chars]
                     regions = self._extract_native_regions(page, page_text, page_num, ContentOrigin.NATIVE_TEXT)
+                    has_embedded_imgs = metrics.image_count > 0
                     if page_text:
                         blocks_result.append({
                             "text": page_text,
@@ -127,7 +143,8 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                                 "ocr_applied": False,
                                 "ocr_low_confidence": False,
                                 "ocr_average_confidence": None,
-                                "regions": [r.to_dict() for r in regions],
+                                "has_unanalyzed_images": has_embedded_imgs,
+                                "regions": [r.to_dict(compact=compact_regions) for r in regions],
                             },
                         })
                     page_reports.append(
@@ -141,7 +158,12 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                             average_confidence=None,
                             needs_manual_review=False,
                             has_visual_content=False,
-                            reason=reason,
+                            has_unanalyzed_images=has_embedded_imgs,
+                            reason=(
+                                "La página contiene texto digital extraíble e imágenes incrustadas no analizadas por OCR."
+                                if has_embedded_imgs
+                                else reason
+                            ),
                         )
                     )
                     continue
@@ -164,7 +186,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                                 "ocr_layer_preexisting": True,
                                 "ocr_low_confidence": False,
                                 "ocr_average_confidence": None,
-                                "regions": [r.to_dict() for r in regions],
+                                "regions": [r.to_dict(compact=compact_regions) for r in regions],
                             },
                         })
                     page_reports.append(
@@ -176,7 +198,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                             requires_ocr=False,
                             ocr_applied=False,
                             average_confidence=None,
-                            needs_manual_review=True,
+                            needs_manual_review=False,
                             has_visual_content=True,
                             reason=reason,
                         )
@@ -245,7 +267,9 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                     gc.collect()
                     if native_text:
                         blocks_result.append(
-                            self._build_native_fallback_block(page_idx, page_num, classification, native_text, native_regions)
+                            self._build_native_fallback_block(
+                                page_idx, page_num, classification, native_text, native_regions, compact=compact_regions
+                            )
                         )
                     page_reports.append(
                         PageOCRReport(
@@ -274,7 +298,9 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                     gc.collect()
                     if native_text:
                         blocks_result.append(
-                            self._build_native_fallback_block(page_idx, page_num, classification, native_text, native_regions)
+                            self._build_native_fallback_block(
+                                page_idx, page_num, classification, native_text, native_regions, compact=compact_regions
+                            )
                         )
                     page_reports.append(
                         PageOCRReport(
@@ -296,6 +322,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                     continue
 
                 png_bytes = pix.tobytes("png")
+                gray_samples = bytes(pix.samples) if enable_osd else b""
                 del pix
                 gc.collect()
 
@@ -340,6 +367,34 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                         timeout_seconds=page_timeout,
                         coord_transformer=_transform_bbox,
                     )
+
+                    # Targeted OSD fallback ONLY when initial OCR fails to reach confidence threshold
+                    # or returns unreadable output -> 0 ms overhead on normal upright pages.
+                    if (
+                        enable_osd
+                        and gray_samples
+                        and ocr_result.error is None
+                        and hasattr(provider, "detect_orientation")
+                        and (
+                            _alnum_count(ocr_result.text or "") < 6
+                            or (ocr_result.average_confidence is not None and ocr_result.average_confidence < conf_threshold)
+                        )
+                    ):
+                        ocr_result = self._maybe_retry_with_osd(
+                            provider=provider,
+                            initial_result=ocr_result,
+                            png_bytes=png_bytes,
+                            gray_samples=gray_samples,
+                            img_w=img_w,
+                            img_h=img_h,
+                            page_num=page_num,
+                            page_w=page_w,
+                            page_h=page_h,
+                            safe_dpi=safe_dpi,
+                            language=language,
+                            page_timeout=page_timeout,
+                            base_transformer=_transform_bbox,
+                        )
                 except Exception:  # noqa: BLE001 - isolate page OCR failure
                     ocr_result = OCRResult(
                         page_number=page_num,
@@ -354,13 +409,16 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                     )
                 finally:
                     del png_bytes
+                    del gray_samples
                     gc.collect()
 
                 # Handle OCR execution error / timeout on this page without aborting other pages
                 if ocr_result.error:
                     if native_text:
                         blocks_result.append(
-                            self._build_native_fallback_block(page_idx, page_num, classification, native_text, native_regions)
+                            self._build_native_fallback_block(
+                                page_idx, page_num, classification, native_text, native_regions, compact=compact_regions
+                            )
                         )
                     err_reason = (
                         "El reconocimiento OCR excedió el tiempo límite en esta página; requiere revisión manual."
@@ -393,7 +451,9 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                 ):
                     if native_text:
                         blocks_result.append(
-                            self._build_native_fallback_block(page_idx, page_num, classification, native_text, native_regions)
+                            self._build_native_fallback_block(
+                                page_idx, page_num, classification, native_text, native_regions, compact=compact_regions
+                            )
                         )
                     page_reports.append(
                         PageOCRReport(
@@ -463,7 +523,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                                 "width": page_w,
                                 "height": page_h,
                             },
-                            "regions": [r.to_dict() for r in final_regions],
+                            "regions": [r.to_dict(compact=compact_regions) for r in final_regions],
                         },
                     })
 
@@ -497,6 +557,75 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
             "ocr_summary": ocr_summary,
             "limitations": limitations,
         }
+
+    @staticmethod
+    def _maybe_retry_with_osd(
+        provider: IOCRProvider,
+        initial_result: OCRResult,
+        png_bytes: bytes,
+        gray_samples: bytes,
+        img_w: int,
+        img_h: int,
+        page_num: int,
+        page_w: float,
+        page_h: float,
+        safe_dpi: int,
+        language: str,
+        page_timeout: float,
+        base_transformer,
+    ) -> OCRResult:
+        """Attempts OSD orientation recovery for rotated 90/180/270-degree scans."""
+        rot_cw, orient_conf = provider.detect_orientation(png_bytes, timeout_seconds=min(5.0, page_timeout))
+        if rot_cw not in (90, 180, 270) or orient_conf < 1.5:
+            return initial_result
+
+        try:
+            import numpy as np
+
+            arr = np.frombuffer(gray_samples, dtype=np.uint8).reshape(img_h, img_w)
+            k = -(rot_cw // 90)
+            rot_arr = np.ascontiguousarray(np.rot90(arr, k=k))
+            rot_h, rot_w = int(rot_arr.shape[0]), int(rot_arr.shape[1])
+            rot_pix = pymupdf.Pixmap(pymupdf.csGRAY, rot_w, rot_h, rot_arr.tobytes(), False)
+            rot_png = rot_pix.tobytes("png")
+            del rot_pix
+            del rot_arr
+            del arr
+        except Exception:  # noqa: BLE001
+            return initial_result
+
+        def _unrot_transform(x0_r: float, y0_r: float, x1_r: float, y1_r: float) -> BoundingBox:
+            ox0, oy0, ox1, oy1 = unrotate_image_bbox(
+                x0_r, y0_r, x1_r, y1_r,
+                rotated_angle_cw=rot_cw,
+                orig_width=img_w,
+                orig_height=img_h,
+            )
+            return base_transformer(ox0, oy0, ox1, oy1)
+
+        retry = provider.recognize_image(
+            image_bytes=rot_png,
+            page_number=page_num,
+            image_width=rot_w,
+            image_height=rot_h,
+            page_width_pts=page_w,
+            page_height_pts=page_h,
+            render_dpi=safe_dpi,
+            language=language,
+            timeout_seconds=page_timeout,
+            coord_transformer=_unrot_transform,
+        )
+        del rot_png
+
+        if retry.error is not None:
+            return initial_result
+        init_alnum = _alnum_count(initial_result.text or "")
+        retry_alnum = _alnum_count(retry.text or "")
+        init_conf = initial_result.average_confidence or 0.0
+        retry_conf = retry.average_confidence or 0.0
+        if retry_alnum > init_alnum * 1.2 or (retry_alnum >= max(6, init_alnum) and retry_conf > init_conf + 0.05):
+            return retry
+        return initial_result
 
     @staticmethod
     def _extract_native_regions(
@@ -558,6 +687,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         classification: PageClassification,
         native_text: str,
         native_regions: List[ExtractedRegion],
+        compact: bool = False,
     ) -> Dict[str, Any]:
         return {
             "text": native_text,
@@ -571,7 +701,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
                 "ocr_applied": False,
                 "ocr_low_confidence": False,
                 "ocr_average_confidence": None,
-                "regions": [r.to_dict() for r in native_regions],
+                "regions": [r.to_dict(compact=compact) for r in native_regions],
             },
         }
 
@@ -642,13 +772,25 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         return "".join(parts), combined_regions
 
     @staticmethod
+    def _format_page_list(pages: List[int], max_listed: int = 20) -> str:
+        if len(pages) <= max_listed:
+            return ", ".join(str(p) for p in pages)
+        head = ", ".join(str(p) for p in pages[:max_listed])
+        return f"{head} ... (+{len(pages) - max_listed} más)"
+
+    @classmethod
     def _build_ocr_summary(
+        cls,
         page_reports: List[PageOCRReport],
         ocr_enabled: bool,
         engine: str,
         language: str,
     ) -> Tuple[Dict[str, Any], List[str]]:
         digital_pages = [p.page_number for p in page_reports if p.status == PageOCRStatus.DIGITAL.value]
+        digital_pages_with_images = [
+            p.page_number for p in page_reports
+            if p.status == PageOCRStatus.DIGITAL.value and p.has_unanalyzed_images
+        ]
         existing_ocr_pages = [p.page_number for p in page_reports if p.status == PageOCRStatus.EXISTING_OCR.value]
         ocr_processed_pages = [p.page_number for p in page_reports if p.status == PageOCRStatus.OCR_PROCESSED.value]
         ocr_low_conf_pages = [p.page_number for p in page_reports if p.status == PageOCRStatus.OCR_LOW_CONFIDENCE.value]
@@ -660,46 +802,85 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         visual_pages = [p.page_number for p in page_reports if p.has_visual_content]
 
         is_mixed_document = bool(digital_pages and visual_pages)
-        visual_redaction_blocked = bool(visual_pages)
+        requires_visual_redaction = bool(visual_pages)
+
+        # Phase 2 fail-closed gating: block anonymization whenever manual review is required
+        # or a mixed document has unanalyzed embedded images on digital pages.
+        review_required_reasons: List[str] = []
+        if ocr_low_conf_pages:
+            review_required_reasons.append(
+                f"OCR con baja confianza en la(s) página(s) {cls._format_page_list(ocr_low_conf_pages)}."
+            )
+        if unreadable_pages:
+            review_required_reasons.append(
+                f"Imagen ilegible o sin texto recuperable en la(s) página(s) {cls._format_page_list(unreadable_pages)}."
+            )
+        if ocr_error_pages:
+            review_required_reasons.append(
+                f"Error o tiempo excedido de OCR en la(s) página(s) {cls._format_page_list(ocr_error_pages)}."
+            )
+        if ocr_unavail_pages:
+            review_required_reasons.append(
+                f"La(s) página(s) {cls._format_page_list(ocr_unavail_pages)} requieren OCR pero el motor local no está disponible."
+            )
+        if visual_pages and digital_pages_with_images:
+            review_required_reasons.append(
+                f"El documento mixto contiene imágenes incrustadas no analizadas en la(s) página(s) digitales "
+                f"{cls._format_page_list(digital_pages_with_images)}."
+            )
+
+        visual_redaction_blocked = bool(review_required_reasons)
 
         limitations: List[str] = []
         ocr_used_pages = sorted(set(ocr_processed_pages + ocr_low_conf_pages))
         if ocr_used_pages:
             limitations.append(
                 f"Se aplicó reconocimiento OCR local ({engine}) en {len(ocr_used_pages)} página(s) "
-                f"({', '.join(str(p) for p in ocr_used_pages)})."
+                f"({cls._format_page_list(ocr_used_pages)}). El OCR puede presentar imprecisiones en "
+                "caracteres especiales (como '@' en correos), texto pequeño o escaneos inclinados."
             )
         if existing_ocr_pages:
             limitations.append(
                 f"Se reutilizó una capa de texto OCR preexistente en la(s) página(s) "
-                f"{', '.join(str(p) for p in existing_ocr_pages)} sin re-ejecutar OCR."
+                f"{cls._format_page_list(existing_ocr_pages)}; durante la anonimización visual se eliminará la capa OCR "
+                "original y se reconstruirá la imagen con verificación OCR posterior."
+            )
+        if digital_pages_with_images:
+            limitations.append(
+                f"La(s) página(s) digitales {cls._format_page_list(digital_pages_with_images)} contienen imágenes "
+                "incrustadas (fotos, firmas o gráficos) cuyo contenido no se analiza mediante OCR ni se modifica."
             )
         if ocr_low_conf_pages:
             limitations.append(
-                f"OCR con baja confianza en la(s) página(s) {', '.join(str(p) for p in ocr_low_conf_pages)}: "
+                f"OCR con baja confianza en la(s) página(s) {cls._format_page_list(ocr_low_conf_pages)}: "
                 "los resultados no deben considerarse verificados; se requiere revisión manual."
             )
         if ocr_unavail_pages:
             limitations.append(
-                f"La(s) página(s) {', '.join(str(p) for p in ocr_unavail_pages)} requieren OCR pero el motor local "
+                f"La(s) página(s) {cls._format_page_list(ocr_unavail_pages)} requieren OCR pero el motor local "
                 "no estuvo disponible; revise manualmente el documento."
             )
         if ocr_error_pages:
             limitations.append(
                 f"El motor OCR presentó errores o tiempo excedido en la(s) página(s) "
-                f"{', '.join(str(p) for p in ocr_error_pages)}; se requiere revisión manual."
+                f"{cls._format_page_list(ocr_error_pages)}; se requiere revisión manual."
             )
         if unreadable_pages:
             limitations.append(
-                f"La(s) página(s) {', '.join(str(p) for p in unreadable_pages)} contienen imágenes ilegibles o de muy baja calidad; "
+                f"La(s) página(s) {cls._format_page_list(unreadable_pages)} contienen imágenes ilegibles o de muy baja calidad; "
                 "se requiere revisión manual."
             )
         if visual_redaction_blocked:
             limitations.append(
-                "SEGURIDAD FASE 1 — ANONIMIZACIÓN VISUAL NO DISPONIBLE: "
-                f"La(s) página(s) {', '.join(str(p) for p in visual_pages)} contienen imágenes escaneadas. "
-                "El OCR permite detectar y revisar datos personales, pero la redacción irreversible sobre imágenes aún no está "
-                "implementada; por seguridad, AnonDoc bloquea la exportación anonimizada de este documento."
+                "REVISIÓN REQUERIDA — ANONIMIZACIÓN BLOQUEADA: "
+                + " ".join(review_required_reasons)
+                + " Por seguridad, el documento no puede anonimizarse automáticamente."
+            )
+        elif requires_visual_redaction:
+            limitations.append(
+                f"ANONIMIZACIÓN VISUAL ACTIVA: La(s) página(s) {cls._format_page_list(visual_pages)} se redactarán "
+                "de forma irreversible directamente en sus píxeles, eliminando imágenes originales y capas ocultas, "
+                "con verificación OCR independiente posterior."
             )
 
         summary = {
@@ -708,6 +889,7 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
             "language": language,
             "total_pages": len(page_reports),
             "digital_pages": digital_pages,
+            "digital_pages_with_images": digital_pages_with_images,
             "existing_ocr_pages": existing_ocr_pages,
             "ocr_processed_pages": ocr_processed_pages,
             "ocr_low_confidence_pages": ocr_low_conf_pages,
@@ -719,9 +901,43 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
             "scanned_or_visual_pages": visual_pages,
             "is_mixed_document": is_mixed_document,
             "visual_redaction_blocked": visual_redaction_blocked,
+            "requires_visual_redaction": requires_visual_redaction,
+            "review_required_reasons": review_required_reasons,
             "pages": [p.to_dict() for p in page_reports],
         }
         return summary, limitations
+
+    @classmethod
+    def merge_ocr_summaries(cls, summaries: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[str]]:
+        """Merges sequential batch ocr_summary dicts into a single unified document summary."""
+        if not summaries:
+            return cls._build_ocr_summary([], True, "tesseract", "spa")
+        first = summaries[0]
+        reports: List[PageOCRReport] = []
+        for s in summaries:
+            for p in s.get("pages") or []:
+                reports.append(
+                    PageOCRReport(
+                        page_number=int(p["page_number"]),
+                        classification=str(p["classification"]),
+                        status=str(p["status"]),
+                        origin=p.get("origin"),
+                        requires_ocr=bool(p.get("requires_ocr", False)),
+                        ocr_applied=bool(p.get("ocr_applied", False)),
+                        average_confidence=p.get("average_confidence"),
+                        needs_manual_review=bool(p.get("needs_manual_review", False)),
+                        has_visual_content=bool(p.get("has_visual_content", False)),
+                        has_unanalyzed_images=bool(p.get("has_unanalyzed_images", False)),
+                        reason=p.get("reason"),
+                    )
+                )
+        reports.sort(key=lambda r: r.page_number)
+        return cls._build_ocr_summary(
+            page_reports=reports,
+            ocr_enabled=bool(first.get("ocr_enabled", True)),
+            engine=str(first.get("engine", "tesseract")),
+            language=str(first.get("language", "spa")),
+        )
 
     # ------------------------------------------------------------------ anonymization
     def anonymize(
@@ -732,40 +948,160 @@ class PDFEngine(IDocumentExtractor, IDocumentAnonymizer):
         strategy: AnonymizationStrategy,
         pseudonym_map: Dict[str, str],
         custom_placeholder: str = None,
+        page_start: Optional[int] = None,
+        page_end: Optional[int] = None,
     ) -> Tuple[bool, List[str]]:
         """
-        Redacts every occurrence of each selected entity on every page, strips
-        active/attached content and metadata, then verifies the saved file.
-
-        Fail-closed security guard (Phase 1): refuses to report safe anonymization
-        for PDFs containing scanned/image-based pages or OCR-derived entities because
-        visual image redaction is not yet implemented.
+        Anonymizes digital, scanned, and mixed PDFs:
+        - Purely digital PDFs: native stream redaction, scrubbing and residual text verification.
+        - Scanned / mixed / pre-existing OCR PDFs: Phase 2 irreversible pixel-level masking,
+          clean-room PDF reconstruction, and independent post-redaction pixel + OCR verification.
+          Fail-closed on invalid/missing coordinates, unanalyzed embedded images in mixed docs,
+          unavailable OCR verifier, or any residual pixel/text leak.
         """
         warnings: List[str] = []
         category_counters: Dict[str, int] = {}
         selected = [e for e in entities if e.selected and e.original_text.strip()]
         out_file = Path(output_path).resolve()
         out_file.parent.mkdir(parents=True, exist_ok=True)
+        self.last_anonymize_details = {
+            "visual_redaction_applied": False,
+            "visually_redacted_pages": [],
+            "verification_details": {},
+        }
 
         doc = pymupdf.open(input_path)
+        scanned_pages: List[int] = []
+        precomputed_page_meta = []
         try:
-            # Defense-in-depth safety guard: never claim a scanned PDF is safely anonymized in Phase 1.
-            scanned_pages: List[int] = []
             for idx, page in enumerate(doc):
-                cls, _, _ = PageAnalyzer.analyze_page(page, idx + 1)
-                if cls in _UNREDACTABLE_CLASSIFICATIONS:
+                cls, metrics, _ = PageAnalyzer.analyze_page(page, idx + 1)
+                precomputed_page_meta.append((cls, metrics))
+                if cls in VISUAL_CLASSIFICATIONS:
                     scanned_pages.append(idx + 1)
+        finally:
+            doc.close()
 
-            has_ocr_entities = any(
-                getattr(e, "content_origin", ContentOrigin.NATIVE_TEXT.value) == ContentOrigin.OCR.value
-                for e in selected
-            )
-            if scanned_pages or has_ocr_entities:
-                pages_label = ", ".join(str(p) for p in scanned_pages) if scanned_pages else "con origen OCR"
+        has_ocr_entities = any(
+            getattr(e, "content_origin", ContentOrigin.NATIVE_TEXT.value) == ContentOrigin.OCR.value
+            for e in selected
+        )
+
+        # Phase 2 path: visual pixel redaction + clean reconstruction + independent verification
+        if scanned_pages or has_ocr_entities:
+            if not bool(self._ocr_config.get("enabled", True)):
                 return False, [
-                    f"Anonimización bloqueada por seguridad: las páginas ({pages_label}) contienen imágenes escaneadas "
-                    "o texto OCR cuya redacción visual irreversible aún no está disponible en esta fase."
+                    "Anonimización visual bloqueada: el motor OCR local está deshabilitado y es obligatorio "
+                    "para la verificación posterior independiente."
                 ]
+            provider = self._get_ocr_provider()
+            if not provider.is_available():
+                return False, [
+                    "Anonimización visual bloqueada: el motor OCR local no está disponible para la "
+                    "verificación posterior obligatoria."
+                ]
+
+            redactor = VisualPDFRedactor(
+                render_dpi=int(self._ocr_config.get("visual_redaction_dpi", AppConfig.VISUAL_REDACTION_DPI)),
+                margin_pts=float(self._ocr_config.get("visual_redaction_margin_pts", AppConfig.VISUAL_REDACTION_MARGIN_PTS)),
+                max_pixels_per_page=int(self._ocr_config.get("max_pixels_per_page", AppConfig.OCR_MAX_PIXELS_PER_PAGE)),
+            )
+            try:
+                report = redactor.redact_and_reconstruct(
+                    input_path=input_path,
+                    output_path=str(out_file),
+                    selected_entities=selected,
+                    strategy=strategy,
+                    pseudonym_map=pseudonym_map,
+                    custom_placeholder=custom_placeholder,
+                    page_start=page_start,
+                    page_end=page_end,
+                    precomputed_page_meta=precomputed_page_meta,
+                )
+            except VisualRedactionError as exc:
+                if out_file.exists():
+                    out_file.unlink(missing_ok=True)
+                return False, [exc.message]
+            except Exception:  # noqa: BLE001 - fail-closed, never leak PII
+                if out_file.exists():
+                    out_file.unlink(missing_ok=True)
+                return False, ["Error interno durante la anonimización visual; el resultado no se entrega."]
+
+            verifier = VisualRedactionVerifier(
+                ocr_provider=provider,
+                verify_dpi=int(self._ocr_config.get("visual_redaction_dpi", AppConfig.VISUAL_REDACTION_DPI)),
+                max_pixels_per_page=int(self._ocr_config.get("max_pixels_per_page", AppConfig.OCR_MAX_PIXELS_PER_PAGE)),
+                language=str(self._ocr_config.get("language", AppConfig.OCR_LANGUAGE)),
+                page_timeout_seconds=float(self._ocr_config.get("page_timeout_seconds", AppConfig.OCR_PAGE_TIMEOUT_SECONDS)),
+            )
+            passed, verify_warnings, verify_details = verifier.verify(
+                output_path=str(out_file),
+                selected_entities=selected,
+                report=report,
+            )
+
+            # Bounded closed-loop refinement (max 3 retries): if independent OCR exposes
+            # previously unsegmented occurrences (e.g. layout-shift revealing letterhead or table
+            # text after masking), accumulate the newly located boxes, re-redact from the source
+            # page into a fresh PDF, and re-run the full independent verifier from scratch.
+            accumulated_extra_boxes: Dict[int, List[BoundingBox]] = {}
+            for _ in range(3):
+                if (
+                    passed
+                    or not verify_details.get("structural_passed")
+                    or not verify_details.get("pixel_mask_passed")
+                    or verify_details.get("ocr_verification_passed")
+                    or not verifier.last_residual_boxes
+                ):
+                    break
+                added_any = False
+                for pno_r, rboxes in verifier.last_residual_boxes.items():
+                    bucket = accumulated_extra_boxes.setdefault(pno_r, [])
+                    seen = {(round(b.x0, 1), round(b.y0, 1), round(b.x1, 1), round(b.y1, 1)) for b in bucket}
+                    for rb in rboxes:
+                        rk = (round(rb.x0, 1), round(rb.y0, 1), round(rb.x1, 1), round(rb.y1, 1))
+                        if rk not in seen:
+                            seen.add(rk)
+                            bucket.append(rb)
+                            added_any = True
+                if not added_any:
+                    break
+                try:
+                    report = redactor.redact_and_reconstruct(
+                        input_path=input_path,
+                        output_path=str(out_file),
+                        selected_entities=selected,
+                        strategy=strategy,
+                        pseudonym_map=pseudonym_map,
+                        custom_placeholder=custom_placeholder,
+                        page_start=page_start,
+                        page_end=page_end,
+                        precomputed_page_meta=precomputed_page_meta,
+                        extra_boxes_by_page=accumulated_extra_boxes,
+                    )
+                    passed, verify_warnings, verify_details = verifier.verify(
+                        output_path=str(out_file),
+                        selected_entities=selected,
+                        report=report,
+                    )
+                except Exception:  # noqa: BLE001 - fail-closed
+                    passed = False
+                    break
+
+            self.last_anonymize_details = {
+                "visual_redaction_applied": True,
+                "visually_redacted_pages": list(report.visually_redacted_pages),
+                "verification_details": verify_details,
+            }
+            if not passed:
+                if out_file.exists():
+                    out_file.unlink(missing_ok=True)
+                return False, report.warnings + verify_warnings
+            return True, report.warnings + verify_warnings
+
+        # Purely digital PDF path (preserved identically to Phase 1)
+        doc = pymupdf.open(input_path)
+        try:
 
             located = set()
             for page in doc:

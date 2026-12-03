@@ -33,7 +33,8 @@ PDF_REJECT_KEYS = (
     "ImportData", "GoToR", "GoToE", "Movie", "Sound", "Rendition",
 )
 PDF_REJECT_RE = re.compile(r"/(?:" + "|".join(PDF_REJECT_KEYS) + r")(?![A-Za-z0-9])")
-MAX_IMAGE_PIXELS = 100_000_000
+# Backwards-compatible alias; actual limits are enforced per-image, per-page and per-document via AppConfig.
+MAX_IMAGE_PIXELS = AppConfig.MAX_IMAGE_PIXELS
 
 
 class DocumentRejected(Exception):
@@ -192,14 +193,55 @@ def inspect_pdf(path: str) -> Dict[str, Any]:
             if PDF_REJECT_RE.search(obj):
                 raise DocumentRejected("pdf_active_content", "El PDF contiene contenido activo (JavaScript, acciones, XFA o multimedia).")
 
-        pixels = 0
+        max_dim = AppConfig.MAX_IMAGE_DIMENSION
+        max_per_image = AppConfig.MAX_IMAGE_PIXELS_PER_IMAGE
+        max_per_page = AppConfig.MAX_IMAGE_PIXELS_PER_PAGE
+        max_per_doc = AppConfig.MAX_IMAGE_PIXELS
+        max_placements = max(50_000, AppConfig.MAX_PAGES_LIMIT * 500)
+
+        doc_unique_pixels = 0
+        seen_doc_xrefs = set()
         image_count = 0
+
         for page in doc:
+            page_pixels = 0
+            seen_page_xrefs = set()
             for img in page.get_images(full=False):
                 image_count += 1
-                pixels += int(img[2]) * int(img[3])
-                if pixels > MAX_IMAGE_PIXELS:
+                if image_count > max_placements:
+                    raise DocumentRejected("pdf_images_too_large", "El PDF contiene demasiadas referencias de imágenes.")
+                xref = int(img[0]) if len(img) > 0 else 0
+                w_px = int(img[2]) if len(img) > 2 else 0
+                h_px = int(img[3]) if len(img) > 3 else 0
+                if w_px <= 0 or h_px <= 0:
+                    continue
+                if w_px > max_dim or h_px > max_dim:
                     raise DocumentRejected("pdf_images_too_large", "El PDF contiene imágenes de dimensiones excesivas.")
+                img_pixels = w_px * h_px
+                if img_pixels > max_per_image:
+                    raise DocumentRejected("pdf_images_too_large", "El PDF contiene una imagen que excede el máximo de píxeles permitido.")
+
+                # Deduplicate shared XObjects within the same page (tiled/repeated logos)
+                # and across the document so reused resources are not counted repeatedly.
+                if xref <= 0 or xref not in seen_page_xrefs:
+                    if xref > 0:
+                        seen_page_xrefs.add(xref)
+                    page_pixels += img_pixels
+                    if page_pixels > max_per_page:
+                        raise DocumentRejected(
+                            "pdf_images_too_large",
+                            "Una página del PDF excede el límite de píxeles de imagen permitido.",
+                        )
+
+                if xref <= 0 or xref not in seen_doc_xrefs:
+                    if xref > 0:
+                        seen_doc_xrefs.add(xref)
+                    doc_unique_pixels += img_pixels
+                    if doc_unique_pixels > max_per_doc:
+                        raise DocumentRejected(
+                            "pdf_images_too_large",
+                            "El PDF excede el volumen máximo total de píxeles de imagen permitido.",
+                        )
 
         if doc.embfile_count() > 0:
             limitations.append("El PDF contiene archivos adjuntos; serán eliminados del resultado.")

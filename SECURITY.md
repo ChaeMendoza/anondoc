@@ -24,11 +24,11 @@ Este documento resume la auditoría realizada, los controles implementados, lo p
 ## 2. Controles implementados
 
 - Token de capacidad por trabajo (`secrets`, comparación `hmac.compare_digest`, solo se guarda el hash). Solo por cabecera `Authorization`.
-- Validación de formato por firma real y coherencia con la extensión; límites configurables (`ANONDOC_MAX_*`), ver `anondoc/config.py`.
-- Worker en subproceso (`python -s -P -m anondoc.worker`) con entorno mínimo, `setsid`, `RLIMIT_AS/CPU/FSIZE/NOFILE/CORE`, timeout con kill del grupo de procesos y semáforo de concurrencia.
+- Validación de formato por firma real y coherencia con la extensión; límites configurables (`ANONDOC_MAX_*`, incluidos límites diferenciados de píxeles por imagen/página/documento con deduplicación de `xref` compartidos), ver `anondoc/config.py`.
+- Worker en subproceso (`python -s -P -m anondoc.worker`) con entorno mínimo, `setsid`, `RLIMIT_AS/CPU/FSIZE/NOFILE/CORE`, timeout con kill del grupo de procesos, extracción por lotes acotados (`ANONDOC_OCR_BATCH_PAGES`) bajo presupuesto global (`ANONDOC_MAX_ANALYSIS_TIMEOUT`), anonimización visual y verificación por lotes (`ANONDOC_VISUAL_REDACTION_BATCH_PAGES`) bajo `ANONDOC_MAX_ANONYMIZE_TIMEOUT` con ensamblaje limpio final validado dentro de `cwd` y semáforo de concurrencia.
 - Redacción/sanitización y verificación posterior; si falla, no se entrega.
-- OCR 100% local (Tesseract 5 ejecutado dentro del worker aislado vía `stdin`/`stdout` en memoria, sin archivos de imagen temporales en disco, `OMP_THREAD_LIMIT=1`, timeout por página y sin registro de texto reconocido en logs).
-- Bloqueo *fail-closed* de anonimización (HTTP `422 visual_redaction_unsupported` y salvaguarda en `PDFEngine.anonymize`) para PDFs con páginas escaneadas o basadas en imágenes hasta que exista anonimización visual irreversible (Fase 2).
+- OCR 100% local (Tesseract 5 ejecutado dentro del worker aislado vía `stdin`/`stdout` en memoria, sin archivos de imagen temporales en disco, `OMP_THREAD_LIMIT=1`, timeout por página, fallback OSD opcional y sin registro de texto reconocido en logs).
+- Clasificación conservadora de contenido rasterizado (agregación de franjas horizontales/verticales, escaneos recortados y fondos rasterizados completos). En Fase 2, los PDFs escaneados y mixtos limpios se anonimizan de forma irreversible sobrescribiendo directamente los píxeles y reconstruyendo un PDF nuevo sin imágenes fuente ni capas OCR ocultas, seguido de verificación independiente (estructura, hashes SHA-256 de imágenes, píxeles opacos y re-OCR). Si hay páginas `ocr_low_confidence`, `unreadable`, errores OCR, coordenadas inválidas o imágenes incrustadas no analizadas en documentos mixtos, el flujo bloquea la operación (*fail-closed*, `REVIEW_REQUIRED` / HTTP `422`).
 - Directorio temporal 0700, archivos 0600, nombres internos (nunca el nombre del usuario), purga por TTL, al iniciar y al apagar.
 - Cabeceras: CSP, `nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store` en `/api`. Logs sin contenido ni PII; eventos de rechazo registrados sin datos del documento.
 - Contenedor no root, `read_only`, `cap_drop: ALL`, `no-new-privileges`, límites de memoria/CPU/PIDs, tmpfs, puerto solo en loopback.
@@ -45,16 +45,17 @@ Este documento resume la auditoría realizada, los controles implementados, lo p
 ## 4. Riesgos residuales
 
 - La detección de PII es heurística (regex + validadores + OCR/GLiNER opcional): puede haber falsos negativos y errores de reconocimiento OCR. La revisión humana es obligatoria y las detecciones OCR de baja confianza nunca se presentan como verificadas.
-- La Fase 1 incorpora detección OCR local en PDFs escaneados, pero **no** anonimización visual sobre imágenes ni texto vectorizado; los documentos con páginas escaneadas se bloquean al intentar anonimizar para evitar entregar archivos con datos visibles.
+- La Fase 2 implementa anonimización visual irreversible en píxeles con verificación OCR independiente para páginas escaneadas y mixtas limpias; los documentos que requieran revisión manual (baja confianza, ilegibles, errores OCR o imágenes incrustadas sin analizar en PDFs mixtos) permanecen bloqueados (*fail-closed*). En PDFs completamente digitales y DOCX, las fotografías/firmas incrustadas y el texto vectorizado siguen sin analizarse y se advierten explícitamente.
 - `style-src 'unsafe-inline'` en la CSP por estilos inline estáticos de la interfaz.
 - La limitación de tasa usa la IP del cliente; detrás de un proxy verá la IP del proxy.
 - Los parsers (PyMuPDF, lxml) son código nativo: una vulnerabilidad 0-day podría comprometer el worker; por eso se aísla y se limita, pero sin aislamiento de red.
 - Un token de acceso filtrado da acceso al trabajo hasta su expiración (30 min por defecto).
 
-## 5. Pruebas no ejecutadas
+## 5. Pruebas no ejecutadas / alcance no validado
 
 - `gitleaks`, `trivy` y `hadolint` no estaban instalados en el entorno local: solo se ejecutan en CI.
-- No se ejecutó prueba de carga ni pruebas con documentos reales; los documentos de prueba son sintéticos.
+- No se ejecutaron pruebas de carga concurrente multiusuario ni pruebas de penetración externas.
+- El motor semántico opcional **GLiNER** no se validó con pesos reales de modelo en este entorno (no instalados en la imagen base ni en caché local); únicamente se verificó el comportamiento con GLiNER no disponible (degradación a `PARTIAL`) y mediante dobles de prueba unitarios.
 
 ## 6. Actualización de dependencias
 

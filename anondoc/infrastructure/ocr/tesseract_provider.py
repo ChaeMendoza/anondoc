@@ -113,6 +113,35 @@ class TesseractOCRProvider(IOCRProvider):
         self._availability_cache = self._resolve_language(self.language) is not None
         return self._availability_cache
 
+    def detect_orientation(self, image_bytes: bytes, timeout_seconds: float = 5.0) -> Tuple[int, float]:
+        """
+        Runs Tesseract OSD (--psm 0) to detect 90/180/270-degree rotated scans.
+        Returns (rotate_cw_degrees, orientation_confidence). Fails gracefully to (0, 0.0).
+        """
+        if not self._binary_path or "osd" not in self._query_languages():
+            return 0, 0.0
+        try:
+            proc = subprocess.run(  # nosec B603
+                [self._binary_path, "stdin", "stdout", "--psm", "0"],
+                input=image_bytes,
+                capture_output=True,
+                timeout=max(1.0, float(timeout_seconds)),
+                env=self._subprocess_env(),
+                check=False,
+            )
+            if proc.returncode != 0:
+                return 0, 0.0
+            out = proc.stdout.decode("utf-8", errors="ignore")
+            rot_match = re.search(r"Rotate:\s*(\d+)", out)
+            conf_match = re.search(r"Orientation confidence:\s*([0-9.]+)", out)
+            rotate_cw = int(rot_match.group(1)) % 360 if rot_match else 0
+            orient_conf = float(conf_match.group(1)) if conf_match else 0.0
+            if rotate_cw not in (0, 90, 180, 270):
+                return 0, 0.0
+            return rotate_cw, orient_conf
+        except Exception:  # noqa: BLE001
+            return 0, 0.0
+
     def recognize_image(
         self,
         image_bytes: bytes,

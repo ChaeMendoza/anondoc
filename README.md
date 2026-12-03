@@ -23,9 +23,10 @@ AnonDoc es una aplicación web y API REST diseñada para que cualquier persona u
 
 ## 🌟 Características Principales
 
-- **Procesamiento 100% Local y Privado:** No envía documentos ni datos a proveedores en la nube o LLMs externos. Todo el análisis (incluido OCR) se ejecuta localmente en el servidor.
+- **Procesamiento 100% Local y Privado:** No envía documentos ni datos a proveedores en la nube o LLMs externos. Todo el análisis (incluido OCR y anonimización visual) se ejecuta localmente en el servidor.
 - **OCR Local Selectivo por Página (Fase 1):** Detecta inteligentemente qué páginas PDF contienen texto digital, cuáles ya poseen una capa OCR aprovechable, cuáles están vacías y cuáles requieren OCR local (Tesseract 5 en español), conservando coordenadas en el espacio del PDF original y niveles de confianza.
-- **Redacción Nativa Irreversible en PDF Digital:** A diferencia de visores que colocan rectángulos negros sobre el texto, AnonDoc utiliza las corrientes de redacción nativas de PyMuPDF, eliminando físicamente los objetos de texto y caracteres del PDF digital. *(Nota: la anonimización visual sobre imágenes escaneadas se bloquea por seguridad hasta la Fase 2).*
+- **Anonimización Visual Irreversible en PDF Escaneados y Mixtos (Fase 2):** Sobrescribe directamente en los píxeles de las páginas escaneadas/mixtas máscaras opacas con margen conservador, reconstruye el PDF en un documento nuevo sin conservar las imágenes ni capas OCR originales y ejecuta una verificación independiente posterior (estructura, hashes de imagen, píxeles opacos y re-OCR).
+- **Redacción Nativa Irreversible en PDF Digital:** En páginas completamente digitales utiliza las corrientes de redacción nativas de PyMuPDF, eliminando físicamente los objetos de texto y caracteres del PDF.
 - **Anonimización Estructural en DOCX:** Recorre párrafos, tablas, encabezados, pies de página y limpia los metadatos *core* del documento (autores, comentarios, revisiones).
 - **Enfoque Human-in-the-Loop:** Interfaz web minimalista y moderna que permite activar/desactivar detecciones, corregir falsos positivos y añadir datos manualmente antes de compilar el archivo definitivo.
 - **Múltiples Estrategias:** Soporta Redacción (`[DATO ANONIMIZADO]`), Seudonimización consistente (`PERSONA_001`, `CEDULA_001`) y Enmascaramiento (`u*****@correo.com`, `********05`).
@@ -45,7 +46,7 @@ flowchart TD
 
     subgraph Application ["Application Layer"]
         UC["Use Cases (Upload, Analyze, Anonymize, Download)"]
-        JM["JobManager (Sesiones Epímeras en Memoria)"]
+        JM["JobManager (Sesiones Efímeras en Memoria)"]
     end
 
     subgraph Domain ["Domain Layer (Pure Business Rules)"]
@@ -121,11 +122,11 @@ Resumen de controles (detalle, auditoría y riesgos residuales en [SECURITY.md](
 
 ### Requisitos del Sistema
 - **Python:** 3.11 o 3.12.
-- **Motor OCR local (recomendado para PDFs escaneados):** Tesseract OCR 5 con datos de idioma español (`tesseract-ocr` y `tesseract-ocr-spa`).
+- **Motor OCR local (recomendado para PDFs escaneados):** Tesseract OCR 5 con datos de idioma español y OSD (`tesseract-ocr`, `tesseract-ocr-spa`, `tesseract-ocr-osd`).
 
 ```bash
 # Ubuntu / Debian (opcional en host; ya incluido en el Dockerfile)
-sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-spa
+sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-spa tesseract-ocr-osd
 ```
 
 ### Instalación Local
@@ -154,9 +155,9 @@ La aplicación estará disponible de inmediato en:
 - **Interfaz Web (Dashboard):** [http://localhost:8000](http://localhost:8000)
 - **Documentación OpenAPI:** desactivada por defecto; actívela solo en desarrollo con `ANONDOC_ENABLE_DOCS=true` (`/docs`).
 
-**Motor semántico local (GLiNER, opcional):** por defecto solo se usan las reglas deterministas. Para activar el motor híbrido ejecute con `ANONDOC_ENABLE_GLINER=true` (requiere el paquete `gliner` y el modelo en caché local; use `HF_HUB_OFFLINE=1` para impedir descargas). Si GLiNER está ocupado, falla o no está disponible, el análisis se marca como **parcial** y la interfaz lo advierte.
+**Motor semántico local (GLiNER, opcional):** por defecto solo se usan las reglas deterministas (`ANONDOC_ENABLE_GLINER=false`). La imagen base no incluye `gliner`/`torch` ni pesos de modelo descargados. Para activar el motor híbrido debe instalar `gliner` en su entorno, precargar el modelo en caché local y ejecutar con `ANONDOC_ENABLE_GLINER=true` y `HF_HUB_OFFLINE=1` para impedir descargas externas. Si GLiNER está ocupado, falla o no está disponible, el análisis se marca como **parcial** (`PARTIAL`) y la interfaz lo advierte obligando confirmación antes de anonimizar.
 
-**OCR local (Fase 1, habilitado por defecto cuando Tesseract está instalado):** el análisis clasifica cada página PDF de forma individual y solo invoca OCR en páginas escaneadas o mixtas (reutilizando capas OCR preexistentes y omitiendo páginas digitales y vacías). Variables configurables:
+**OCR local (Fase 1, habilitado por defecto cuando Tesseract está instalado):** el análisis clasifica cada página PDF de forma conservadora (agregando franjas horizontales/verticales, escaneos recortados y fondos rasterizados completos) y solo invoca OCR en páginas escaneadas o mixtas (reutilizando capas OCR preexistentes y omitiendo páginas digitales y vacías reales). Variables configurables:
 - `ANONDOC_ENABLE_OCR=true` (activar/desactivar OCR local)
 - `ANONDOC_OCR_ENGINE=tesseract` (motor por defecto; arquitectura extensible vía `IOCRProvider`)
 - `ANONDOC_OCR_LANG=spa` (idioma Tesseract)
@@ -164,6 +165,17 @@ La aplicación estará disponible de inmediato en:
 - `ANONDOC_OCR_PAGE_TIMEOUT=20` (timeout por página en segundos)
 - `ANONDOC_OCR_CONFIDENCE_THRESHOLD=0.65` (umbral por debajo del cual las detecciones se marcan como baja confianza / revisión manual)
 - `ANONDOC_OCR_THREADS=1` (límite de hilos OpenMP para respetar las cuotas del worker aislado)
+- `ANONDOC_OCR_ENABLE_OSD=true` (fallback automático de detección de orientación Tesseract OSD para páginas rotadas 90°/180°/270° con baja confianza)
+- `ANONDOC_OCR_BATCH_PAGES=10` y `ANONDOC_MAX_ANALYSIS_TIMEOUT=600` (extracción por lotes acotados de páginas en workers aislados sucesivos y presupuesto global de tiempo para PDFs extensos)
+- `ANONDOC_VISUAL_REDACTION_DPI=200` y `ANONDOC_VISUAL_REDACTION_MARGIN_PTS=3.0` (resolución de reconstrucción raster y margen conservador alrededor de cada región redactada en píxeles)
+- `ANONDOC_VISUAL_REDACTION_BATCH_PAGES=5` y `ANONDOC_MAX_ANONYMIZE_TIMEOUT=900` (anonimización visual y verificación OCR independiente por lotes acotados de páginas en workers aislados, con ensamblaje limpio final y presupuesto global de tiempo)
+
+**Límites diferenciados de imágenes y recursos en PDFs extensos:**
+- `ANONDOC_MAX_IMAGE_PIXELS_PER_IMAGE=40000000` (40 Mpx/imagen; cubre escaneos A4 a 600 DPI bloqueando bombas de descompresión individuales)
+- `ANONDOC_MAX_IMAGE_PIXELS_PER_PAGE=50000000` (50 Mpx únicos/página; acota la RAM por página muy por debajo de `WORKER_MEMORY_BYTES`)
+- `ANONDOC_MAX_IMAGE_PIXELS=2500000000` (2,500 Mpx únicos/documento deduplicando `xref` compartidos; permite expedientes escaneados extensos como 122–250 páginas a 300 DPI)
+- `ANONDOC_MAX_IMAGE_DIMENSION=32768` (rechaza dimensiones extremas por eje)
+- **Relación con cuotas del worker:** con lotes de extracción `ANONDOC_OCR_BATCH_PAGES=10` y lotes de anonimización visual `ANONDOC_VISUAL_REDACTION_BATCH_PAGES=5`, cada invocación del worker se mantiene dentro de `ANONDOC_WORKER_TIMEOUT=60 s`, `ANONDOC_WORKER_CPU=60 s`, `ANONDOC_WORKER_MEMORY=1 GB` y `ANONDOC_WORKER_MAX_OUTPUT=20 MB`, mientras `ANONDOC_MAX_ANALYSIS_TIMEOUT=600` y `ANONDOC_MAX_ANONYMIZE_TIMEOUT=900` acotan el tiempo total del documento (`ANONDOC_MAX_PAGES=150`). Si se amplía `ANONDOC_MAX_PAGES` por encima de 150, ajuste proporcionalmente `ANONDOC_MAX_ANALYSIS_TIMEOUT`, `ANONDOC_MAX_ANONYMIZE_TIMEOUT`, `ANONDOC_MAX_IMAGE_PIXELS` y el tamaño de `tmpfs`.
 
 ---
 
@@ -215,8 +227,11 @@ Las pruebas de seguridad (`tests/test_security.py`) cubren validación de archiv
 
 ## ⚠️ Limitaciones Conocidas
 
-1. **Anonimización Visual de PDFs Escaneados (Fase 2 pendiente):** En la Fase 1, el OCR local permite extraer texto, conservar coordenadas en espacio PDF, detectar PII y revisar hallazgos en PDFs escaneados y mixtos; sin embargo, todavía **no** existe redacción visual irreversible sobre imágenes rasterizadas. Por seguridad (*fail-closed*), AnonDoc advierte esta condición y **bloquea la exportación anonimizada** (HTTP `422`) de documentos que contengan páginas escaneadas o basadas en imágenes.
-2. **Textos en Curvas Vectoriales:** Textos convertidos a curvas o trazados vectoriales gráficos (por ejemplo en logotipos de cabecera) no son reconocidos como caracteres de texto por los extractores de flujo.
-3. **Imágenes Incrustadas en Páginas Digitales / DOCX:** En páginas digitales con texto nativo y en documentos DOCX, las fotografías, firmas o logotipos incrustados no se someten a OCR ni se alteran visualmente.
-4. **Aislamiento parcial:** el worker tiene límites de recursos pero no aislamiento de red ni sandbox de syscalls; ver [SECURITY.md](SECURITY.md).
-5. **Estado en memoria:** los trabajos viven en un solo proceso; no hay escalado horizontal ni persistencia.
+1. **Páginas Escaneadas con Revisión Requerida (`REVIEW_REQUIRED`):** Cuando un PDF escaneado o mixto contiene páginas de baja confianza OCR, ilegibles, con error/timeout OCR, OCR deshabilitado o imágenes incrustadas no analizadas en páginas digitales de un PDF mixto, AnonDoc bloquea la anonimización automática (*fail-closed*, HTTP `422`) para evitar entregar resultados inseguros.
+2. **Textos en Curvas Vectoriales y Escritura Manuscrita (HTR):** Textos convertidos a curvas vectoriales y escritura manuscrita no están cubiertos por el motor OCR impreso.
+3. **Entradas manuales en PDFs escaneados:** en páginas escaneadas, la redacción visual requiere coordenadas verificadas en el espacio del PDF; las entidades agregadas manualmente sin coordenadas OCR no se enmascaran automáticamente (fail-closed) y solo aplican a páginas con texto digital nativo.
+4. **Imágenes Incrustadas en Páginas Digitales Puras / DOCX:** En PDFs completamente digitales y documentos DOCX, las fotografías, firmas o logotipos incrustados no se someten a OCR ni se alteran visualmente (y se reportan explícitamente en las limitaciones).
+5. **Escaneos muy inclinados o con ruido severo:** Sin preprocesamiento pesado de *deskew*/denoising, los escaneos inclinados pueden perder recall y se marcan para revisión manual.
+6. **GLiNER opcional no incluido en la imagen base:** Sin instalar `gliner` ni montar pesos locales, la detección opera únicamente con el motor determinista + contexto lingüístico (sin capa semántica neuronal).
+7. **Aislamiento parcial:** el worker tiene límites de recursos pero no aislamiento de red ni sandbox de syscalls; ver [SECURITY.md](SECURITY.md).
+8. **Estado en memoria:** los trabajos viven en un solo proceso; no hay escalado horizontal ni persistencia.

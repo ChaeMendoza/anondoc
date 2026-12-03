@@ -9,10 +9,37 @@ document content.
 """
 import json
 import sys
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
+from anondoc.config import AppConfig
 from anondoc.domain.entities import AnonymizationStrategy, ContentOrigin, EntityCategory, PIIEntity
 from anondoc.infrastructure.security.inspector import DocumentRejected, inspect_document
+
+
+def _ensure_in_cwd(raw_path: str) -> Path:
+    """Ensures every worker batch/output path resolves strictly inside the job cwd."""
+    cwd = Path.cwd().resolve()
+    resolved = Path(raw_path).resolve()
+    if resolved != cwd and cwd not in resolved.parents:
+        raise DocumentRejected("invalid_path", "Ruta de archivo fuera del directorio del trabajo.")
+    return resolved
+
+
+def _deserialize_entities(raw_entities: List[Dict[str, Any]]) -> List[PIIEntity]:
+    return [
+        PIIEntity(
+            id=e["id"],
+            category=EntityCategory(e["category"]),
+            original_text=e["original_text"],
+            selected=bool(e["selected"]),
+            page_or_section=str(e.get("page_or_section", "1")),
+            is_manual=bool(e.get("is_manual", False)),
+            content_origin=e.get("content_origin", ContentOrigin.NATIVE_TEXT.value),
+            bounding_boxes=list(e.get("bounding_boxes") or []),
+        )
+        for e in raw_entities
+    ]
 
 
 def _engine(fmt: str, ocr_config: Optional[Dict[str, Any]] = None):
@@ -24,7 +51,31 @@ def _engine(fmt: str, ocr_config: Optional[Dict[str, Any]] = None):
 
 
 def handle(req: Dict[str, Any]) -> Dict[str, Any]:
-    op, fmt, path = req["op"], req["fmt"], req["path"]
+    op = req["op"]
+    if op == "assemble_pdf":
+        from anondoc.infrastructure.anonymization.visual_redactor import assemble_verified_batches
+
+        batch_paths = [str(_ensure_in_cwd(p)) for p in (req.get("batch_paths") or [])]
+        output_path = str(_ensure_in_cwd(req["output"]))
+        expected_pages = int(req.get("expected_pages", 0))
+        if expected_pages < 1 or expected_pages > AppConfig.MAX_PAGES_LIMIT:
+            raise DocumentRejected("invalid_page_count", "Conteo de páginas inválido para ensamblaje.")
+        selected = [e for e in _deserialize_entities(req.get("entities") or []) if e.selected and e.original_text.strip()]
+        visual_pages = [int(p) for p in (req.get("visual_pages") or [])]
+        passed, warnings = assemble_verified_batches(
+            batch_paths=batch_paths,
+            output_path=output_path,
+            expected_pages=expected_pages,
+            selected_entities=selected,
+            visual_pages=visual_pages,
+        )
+        return {
+            "ok": True,
+            "verification_passed": passed,
+            "warnings": warnings,
+        }
+
+    fmt, path = req["fmt"], req["path"]
     info = inspect_document(path, fmt, int(req["size"]))
 
     if op == "inspect":
@@ -32,12 +83,17 @@ def handle(req: Dict[str, Any]) -> Dict[str, Any]:
     if op == "extract":
         if fmt == "pdf":
             engine = _engine(fmt, ocr_config=req.get("ocr"))
-            extracted = engine.extract_document(path)
+            extracted = engine.extract_document(
+                path,
+                page_start=req.get("page_start"),
+                page_end=req.get("page_end"),
+                compact_regions=True,
+            )
             base_limits = list(info.get("limitations", []))
             ocr_summary = extracted.get("ocr_summary") or {}
-            # Replace the generic "images not analyzed" note when OCR analyzed scanned pages,
-            # preserving accurate OCR-specific limitations instead.
-            if ocr_summary.get("scanned_or_visual_pages"):
+            # Replace the generic total-image count line ONLY when superseded by accurate
+            # per-page digital_pages_with_images and OCR limitations from PDFEngine.
+            if ocr_summary.get("scanned_or_visual_pages") or ocr_summary.get("digital_pages_with_images"):
                 base_limits = [
                     lim for lim in base_limits
                     if "cuyo contenido no se analiza" not in lim
@@ -54,25 +110,32 @@ def handle(req: Dict[str, Any]) -> Dict[str, Any]:
             }
         return {"ok": True, "blocks": _engine(fmt).extract_text_and_blocks(path), **info}
     if op == "anonymize":
-        entities = [
-            PIIEntity(
-                id=e["id"],
-                category=EntityCategory(e["category"]),
-                original_text=e["original_text"],
-                selected=bool(e["selected"]),
-                content_origin=e.get("content_origin", ContentOrigin.NATIVE_TEXT.value),
-            )
-            for e in req["entities"]
-        ]
-        passed, warnings = _engine(fmt).anonymize(
-            input_path=path,
-            output_path=req["output"],
-            entities=entities,
-            strategy=AnonymizationStrategy(req["strategy"]),
-            pseudonym_map={},
-            custom_placeholder=req.get("placeholder"),
-        )
-        return {"ok": True, "verification_passed": passed, "warnings": info["limitations"] + warnings}
+        entities = _deserialize_entities(req["entities"])
+        engine = _engine(fmt, ocr_config=req.get("ocr"))
+        anonymize_kwargs: Dict[str, Any] = {
+            "input_path": path,
+            "output_path": req["output"],
+            "entities": entities,
+            "strategy": AnonymizationStrategy(req["strategy"]),
+            "pseudonym_map": {},
+            "custom_placeholder": req.get("placeholder"),
+        }
+        if fmt == "pdf" and (req.get("page_start") is not None or req.get("page_end") is not None):
+            anonymize_kwargs["page_start"] = req.get("page_start")
+            anonymize_kwargs["page_end"] = req.get("page_end")
+        passed, warnings = engine.anonymize(**anonymize_kwargs)
+        details = getattr(engine, "last_anonymize_details", {}) or {}
+        base_limits = list(info.get("limitations", []))
+        if details.get("visual_redaction_applied"):
+            base_limits = [lim for lim in base_limits if "cuyo contenido no se analiza" not in lim]
+        return {
+            "ok": True,
+            "verification_passed": passed,
+            "warnings": base_limits + warnings,
+            "visual_redaction_applied": bool(details.get("visual_redaction_applied", False)),
+            "visually_redacted_pages": list(details.get("visually_redacted_pages", [])),
+            "verification_details": dict(details.get("verification_details", {})),
+        }
     raise ValueError("unknown operation")
 
 

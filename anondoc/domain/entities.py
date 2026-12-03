@@ -45,6 +45,9 @@ class JobStatus(str, Enum):
     ANALYZED = "ANALYZED"
     ANONYMIZING = "ANONYMIZING"
     COMPLETED = "COMPLETED"
+    PARTIAL = "PARTIAL"
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
+    FAILED = "FAILED"
     ERROR = "ERROR"
 
 class ContentOrigin(str, Enum):
@@ -107,7 +110,16 @@ class ExtractedRegion:
     char_end: int = 0
     line_index: Optional[int] = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self, compact: bool = False) -> Dict[str, Any]:
+        if compact:
+            return {
+                "origin": self.origin.value,
+                "pdf_bbox": self.pdf_bbox.to_dict() if self.pdf_bbox else None,
+                "confidence": round(float(self.confidence), 4) if self.confidence is not None else None,
+                "char_start": self.char_start,
+                "char_end": self.char_end,
+                "line_index": self.line_index,
+            }
         return {
             "text": self.text,
             "page_number": self.page_number,
@@ -151,6 +163,7 @@ class PageOCRReport:
     average_confidence: Optional[float] = None
     needs_manual_review: bool = False
     has_visual_content: bool = False
+    has_unanalyzed_images: bool = False
     reason: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
@@ -164,6 +177,7 @@ class PageOCRReport:
             "average_confidence": round(float(self.average_confidence), 4) if self.average_confidence is not None else None,
             "needs_manual_review": self.needs_manual_review,
             "has_visual_content": self.has_visual_content,
+            "has_unanalyzed_images": self.has_unanalyzed_images,
             "reason": self.reason,
         }
 
@@ -210,5 +224,8 @@ class DocumentJob:
     busy: bool = False
     analysis_partial: bool = False
     partial_reason: Optional[str] = None
+    page_count: int = 0
     ocr_summary: Optional[Dict[str, Any]] = None
     has_unredactable_scanned_pages: bool = False
+    requires_visual_redaction: bool = False
+    review_required_reasons: List[str] = field(default_factory=list)

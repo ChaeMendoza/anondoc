@@ -94,6 +94,8 @@ const partialMessage = document.getElementById("partialMessage");
 const btnReanalyze = document.getElementById("btnReanalyze");
 const visualRedactionBanner = document.getElementById("visualRedactionBanner");
 const visualRedactionMessage = document.getElementById("visualRedactionMessage");
+const visualReadyBanner = document.getElementById("visualReadyBanner");
+const visualReadyMessage = document.getElementById("visualReadyMessage");
 const ocrSummaryPanel = document.getElementById("ocrSummaryPanel");
 const ocrSummaryChips = document.getElementById("ocrSummaryChips");
 const ocrPagesList = document.getElementById("ocrPagesList");
@@ -124,8 +126,15 @@ const confidenceFilter = document.getElementById("confidenceFilter");
 const btnSelectAll = document.getElementById("btnSelectAll");
 const btnDeselectAll = document.getElementById("btnDeselectAll");
 const btnAddManual = document.getElementById("btnAddManual");
+const manualCardHint = document.getElementById("manualCardHint");
 const manualText = document.getElementById("manualText");
 const manualCategory = document.getElementById("manualCategory");
+
+function formatPageList(pages, maxListed = 12) {
+  if (!Array.isArray(pages) || pages.length === 0) return "";
+  if (pages.length <= maxListed) return pages.join(", ");
+  return `${pages.slice(0, maxListed).join(", ")} ... (+${pages.length - maxListed} más)`;
+}
 
 const btnExecuteAnonymization = document.getElementById("btnExecuteAnonymization");
 const customPlaceholder = document.getElementById("customPlaceholder");
@@ -134,6 +143,7 @@ const btnBackToUpload = document.getElementById("btnBackToUpload");
 const btnReset = document.getElementById("btnReset");
 const btnDownload = document.getElementById("btnDownload");
 const resStrategy = document.getElementById("resStrategy");
+const resMode = document.getElementById("resMode");
 const resCount = document.getElementById("resCount");
 const resVerification = document.getElementById("resVerification");
 const resWarnings = document.getElementById("resWarnings");
@@ -342,25 +352,46 @@ const OCR_STATUS_META = {
   empty: { label: "Página vacía", cls: "ocr-status-empty" }
 };
 
-function renderOcrSummary(summary, blocked) {
+function renderOcrSummary(summary, blocked, requiresVisual, reviewReasons) {
   state.ocrSummary = summary || null;
   state.visualRedactionBlocked = !!blocked;
 
   if (state.visualRedactionBlocked) {
-    const pages = (summary && Array.isArray(summary.scanned_or_visual_pages)) ? summary.scanned_or_visual_pages : [];
-    const suffix = pages.length ? ` (páginas: ${pages.join(", ")})` : "";
+    const reasons = Array.isArray(reviewReasons) && reviewReasons.length
+      ? reviewReasons.join(" ")
+      : "Existen páginas escaneadas que requieren revisión manual previa.";
     visualRedactionMessage.textContent =
-      `Este documento contiene páginas escaneadas o basadas en imágenes${suffix}. ` +
-      "El OCR local permite detectar y revisar datos personales, pero la anonimización visual irreversible sobre imágenes " +
-      "aún no está implementada. Por seguridad, la generación del documento anonimizado permanece bloqueada.";
+      `Este documento requiere revisión manual y no puede anonimizarse automáticamente. ${reasons}`;
     visualRedactionBanner.hidden = false;
+    visualReadyBanner.hidden = true;
+    visualReadyMessage.textContent = "";
     btnExecuteAnonymization.disabled = true;
-    btnExecuteAnonymization.title = "Bloqueado por seguridad: las páginas escaneadas requieren anonimización visual (Fase 2).";
+    btnExecuteAnonymization.title = "Bloqueado por seguridad: el documento requiere revisión manual.";
+  } else if (requiresVisual) {
+    const pages = (summary && Array.isArray(summary.scanned_or_visual_pages)) ? summary.scanned_or_visual_pages : [];
+    const suffix = pages.length ? ` (${pages.length} pág.: ${formatPageList(pages)})` : "";
+    visualRedactionBanner.hidden = true;
+    visualRedactionMessage.textContent = "";
+    visualReadyMessage.textContent =
+      `Las páginas escaneadas o mixtas${suffix} se anonimizarán directamente en sus píxeles con reconstrucción limpia del PDF ` +
+      "(eliminando imágenes originales y capas ocultas) y verificación OCR independiente posterior.";
+    visualReadyBanner.hidden = false;
+    btnExecuteAnonymization.disabled = state.busy;
+    btnExecuteAnonymization.title = "";
+    if (manualCardHint) {
+      manualCardHint.textContent =
+        "En páginas escaneadas, el enmascaramiento visual requiere coordenadas OCR; las entradas manuales sin coordenadas se rechazan por seguridad (solo aplican a texto digital).";
+    }
   } else {
     visualRedactionBanner.hidden = true;
     visualRedactionMessage.textContent = "";
+    visualReadyBanner.hidden = true;
+    visualReadyMessage.textContent = "";
     btnExecuteAnonymization.disabled = state.busy;
     btnExecuteAnonymization.title = "";
+    if (manualCardHint) {
+      manualCardHint.textContent = "¿El motor no detectó algún dato sensible? Agrégalo manualmente:";
+    }
   }
 
   if (!summary || !Array.isArray(summary.pages) || summary.pages.length === 0) {
@@ -378,6 +409,7 @@ function renderOcrSummary(summary, blocked) {
     chips.push(span);
   };
   addChip("Digital", (summary.digital_pages || []).length, "ocr-status-digital");
+  addChip("Digital con imágenes sin analizar", (summary.digital_pages_with_images || []).length, "ocr-status-warning");
   addChip("OCR procesado", (summary.ocr_processed_pages || []).length, "ocr-status-processed");
   addChip("OCR previo", (summary.existing_ocr_pages || []).length, "ocr-status-existing");
   addChip("OCR baja conf.", (summary.ocr_low_confidence_pages || []).length, "ocr-status-warning");
@@ -400,6 +432,9 @@ function renderOcrSummary(summary, blocked) {
     }
     if (p.requires_ocr && !p.ocr_applied) {
       li.appendChild(el("span", "ocr-page-badge ocr-status-warning", "Requiere OCR"));
+    }
+    if (p.has_unanalyzed_images) {
+      li.appendChild(el("span", "ocr-page-badge ocr-status-warning", "Imágenes sin analizar"));
     }
     if (p.needs_manual_review) {
       li.appendChild(el("span", "badge-review", "Revisión manual"));
@@ -428,11 +463,18 @@ function renderReviewView(data) {
   partialAckRow.hidden = !state.partial;
   partialAck.checked = false;
 
-  renderOcrSummary(data.ocr_summary, data.visual_redaction_blocked);
+  renderOcrSummary(
+    data.ocr_summary,
+    data.visual_redaction_blocked,
+    data.requires_visual_redaction,
+    data.review_required_reasons
+  );
 
-  // The partial warning and visual redaction block already have their own banners.
+  // The partial warning and visual redaction banners already summarize those notices.
   const notes = (data.limitations || []).filter(
-    l => !l.startsWith("ANÁLISIS PARCIAL") && !l.startsWith("SEGURIDAD FASE 1")
+    l => !l.startsWith("ANÁLISIS PARCIAL")
+      && !l.startsWith("REVISIÓN REQUERIDA")
+      && !l.startsWith("ANONIMIZACIÓN VISUAL ACTIVA")
   );
   limitationsList.replaceChildren(...notes.map(n => {
     const li = document.createElement("li");
@@ -639,7 +681,7 @@ btnExecuteAnonymization.addEventListener("click", async () => {
   if (state.visualRedactionBlocked) {
     showMessage(
       reviewError,
-      "La anonimización está bloqueada para documentos con páginas escaneadas porque aún no existe anonimización visual irreversible."
+      "La anonimización está bloqueada porque el documento requiere revisión manual."
     );
     return;
   }
@@ -700,16 +742,34 @@ btnExecuteAnonymization.addEventListener("click", async () => {
 // Render Result View
 function renderResultView(data) {
   const partial = !!data.analysis_partial;
+  const visualApplied = !!data.visual_redaction_applied;
+  const visualPages = Array.isArray(data.visually_redacted_pages) ? data.visually_redacted_pages : [];
+  const vdet = data.verification_details || {};
+
   resStrategy.textContent = data.strategy_used;
+  resMode.textContent = visualApplied
+    ? `Redacción visual irreversible en píxeles (${visualPages.length} pág.: ${formatPageList(visualPages)})`
+    : "Redacción digital nativa";
   resCount.textContent = `${data.total_anonymized} elementos anonimizados`;
-  resVerification.textContent = data.stats && data.stats.verification_passed ? "Superada" : "No disponible";
+  if (data.stats && data.stats.verification_passed) {
+    resVerification.textContent = visualApplied
+      ? `Superada (píxeles + OCR independiente en ${vdet.pages_verified || visualPages.length} pág. / ${vdet.regions_pixel_verified || 0} regiones)`
+      : "Superada (sin texto residual ni metadatos)";
+  } else {
+    resVerification.textContent = "No disponible";
+  }
   btnDownload.dataset.url = data.download_url;
   showMessage(resError, "");
 
   resPartial.hidden = !partial;
   resIcon.textContent = partial ? "!" : "✓";
   resIcon.classList.toggle("partial", partial);
-  resTitle.textContent = partial ? "Documento generado con análisis parcial" : "Documento anonimizado";
+  resTitle.textContent = partial
+    ? "Documento generado con análisis parcial"
+    : (visualApplied ? "Documento anonimizado visualmente" : "Documento anonimizado");
+  resLead.textContent = visualApplied
+    ? "Las regiones sensibles fueron sobrescritas en los píxeles, el PDF fue reconstruido sin imágenes ni capas originales y la verificación OCR posterior no recuperó los datos protegidos."
+    : "La verificación automática no encontró texto residual de las entidades seleccionadas. Revise el documento antes de utilizarlo o distribuirlo.";
   btnDownload.textContent = partial
     ? "📥 Descargar (resultado no definitivo)"
     : "📥 Descargar documento anonimizado";
@@ -768,6 +828,7 @@ function resetToUpload() {
   fileCard.hidden = true;
   uploadProgress.hidden = true;
   visualRedactionBanner.hidden = true;
+  visualReadyBanner.hidden = true;
   ocrSummaryPanel.hidden = true;
   btnExecuteAnonymization.disabled = false;
   dropZone.hidden = false;

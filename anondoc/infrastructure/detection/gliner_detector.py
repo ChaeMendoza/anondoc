@@ -82,7 +82,7 @@ class GLiNERDetector(IPIIDetector):
             if hasattr(self._model, "to"):
                 self._model.to(self.device)
         except Exception as exc:
-            security_log.warning("event=gliner_load_failed error=%s", str(exc))
+            security_log.warning("event=gliner_load_failed error=%s", type(exc).__name__)
             self._model = None
 
     @property
@@ -138,7 +138,7 @@ class GLiNERDetector(IPIIDetector):
                 f"Inferencia GLiNER excedió el tiempo límite de {self.inference_timeout_seconds}s"
             )
         except Exception as exc:
-            security_log.warning("event=gliner_inference_error error=%s", str(exc))
+            security_log.warning("event=gliner_inference_error error=%s", type(exc).__name__)
             return []
 
         # 5. Transform raw predictions into domain PIIEntity objects
@@ -160,9 +160,10 @@ class GLiNERDetector(IPIIDetector):
                 # Strict span groundedness verification: the substring must match character-by-character
                 if text[start:end] != matched_text:
                     security_log.warning(
-                        "event=gliner_span_mismatch expected='%s' found='%s'",
-                        matched_text,
-                        text[start:end],
+                        "event=gliner_span_mismatch start=%s end=%s expected_len=%d",
+                        start,
+                        end,
+                        len(matched_text),
                     )
                     continue
 
