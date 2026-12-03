@@ -54,6 +54,32 @@ class AppConfig:
     # Optional local semantic layer (GLiNER). Off by default: deterministic detection only.
     ENABLE_GLINER: bool = os.getenv("ANONDOC_ENABLE_GLINER", "False").lower() in ("true", "1", "yes")
 
+    # Local OCR configuration (Phase 1: local detection on scanned PDFs; no external APIs).
+    ENABLE_OCR: bool = os.getenv("ANONDOC_ENABLE_OCR", "True").lower() in ("true", "1", "yes")
+    OCR_ENGINE: str = os.getenv("ANONDOC_OCR_ENGINE", "tesseract").strip().lower()
+    OCR_LANGUAGE: str = os.getenv("ANONDOC_OCR_LANG", "spa").strip() or "spa"
+    OCR_DPI: int = _env_int("ANONDOC_OCR_DPI", 200)
+    OCR_MAX_PIXELS_PER_PAGE: int = _env_int("ANONDOC_OCR_MAX_PIXELS", 16_000_000)
+    OCR_PAGE_TIMEOUT_SECONDS: int = _env_int("ANONDOC_OCR_PAGE_TIMEOUT", 20)
+    OCR_CONFIDENCE_THRESHOLD: float = float(os.getenv("ANONDOC_OCR_CONFIDENCE_THRESHOLD", "0.65"))
+    OCR_MIN_READABLE_CONFIDENCE: float = float(os.getenv("ANONDOC_OCR_MIN_READABLE_CONFIDENCE", "0.25"))
+    OCR_THREADS: int = _env_int("ANONDOC_OCR_THREADS", 1)
+
+    @classmethod
+    def ocr_settings(cls) -> dict:
+        """Serializable OCR runtime settings passed explicitly to the isolated worker."""
+        return {
+            "enabled": bool(cls.ENABLE_OCR),
+            "engine": cls.OCR_ENGINE,
+            "language": cls.OCR_LANGUAGE,
+            "dpi": int(cls.OCR_DPI),
+            "max_pixels_per_page": int(cls.OCR_MAX_PIXELS_PER_PAGE),
+            "page_timeout_seconds": int(cls.OCR_PAGE_TIMEOUT_SECONDS),
+            "confidence_threshold": float(cls.OCR_CONFIDENCE_THRESHOLD),
+            "min_readable_confidence": float(cls.OCR_MIN_READABLE_CONFIDENCE),
+            "threads": int(cls.OCR_THREADS),
+        }
+
     # Formats: real type is decided from content, never from client-provided MIME.
     ALLOWED_EXTENSIONS: Set[str] = {".pdf", ".docx"}
 

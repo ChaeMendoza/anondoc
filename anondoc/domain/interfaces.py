@@ -3,8 +3,47 @@ Domain Interfaces for Document Processing and Anonymization Engines.
 """
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import List, Dict, Any, Tuple, Optional
-from anondoc.domain.entities import PIIEntity, AnonymizationStrategy
+from typing import Callable, List, Dict, Any, Tuple, Optional
+from anondoc.domain.entities import (
+    AnonymizationStrategy,
+    BoundingBox,
+    OCRResult,
+    PIIEntity,
+)
+
+class IOCRProvider(ABC):
+    """Contract for local Optical Character Recognition engines."""
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Stable engine identifier (e.g. 'tesseract', 'paddleocr')."""
+        pass
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Returns True if the local OCR engine and language resources are ready."""
+        pass
+
+    @abstractmethod
+    def recognize_image(
+        self,
+        image_bytes: bytes,
+        page_number: int,
+        image_width: int,
+        image_height: int,
+        page_width_pts: float,
+        page_height_pts: float,
+        render_dpi: int,
+        language: str = "spa",
+        timeout_seconds: Optional[float] = None,
+        coord_transformer: Optional[Callable[[float, float, float, float], BoundingBox]] = None,
+    ) -> OCRResult:
+        """
+        Recognizes text from a single rendered page image (PNG bytes in memory).
+        Must run strictly locally and never log recognized document text.
+        """
+        pass
 
 class IDocumentExtractor(ABC):
     @abstractmethod

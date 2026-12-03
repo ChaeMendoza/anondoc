@@ -47,6 +47,126 @@ class JobStatus(str, Enum):
     COMPLETED = "COMPLETED"
     ERROR = "ERROR"
 
+class ContentOrigin(str, Enum):
+    """Origin of extracted textual content."""
+    NATIVE_TEXT = "native_text"
+    OCR = "ocr"
+
+class PageClassification(str, Enum):
+    """Structural classification of a PDF page prior to/after OCR."""
+    DIGITAL = "digital"
+    EXISTING_OCR = "existing_ocr"
+    SCANNED = "scanned"
+    MIXED = "mixed"
+    EMPTY = "empty"
+    UNREADABLE = "unreadable"
+
+class PageOCRStatus(str, Enum):
+    """User-facing OCR processing outcome for a single PDF page."""
+    DIGITAL = "digital"
+    EXISTING_OCR = "existing_ocr"
+    OCR_PROCESSED = "ocr_processed"
+    OCR_LOW_CONFIDENCE = "ocr_low_confidence"
+    OCR_REQUIRED_UNAVAILABLE = "ocr_required_unavailable"
+    OCR_ERROR = "ocr_error"
+    EMPTY = "empty"
+    UNREADABLE = "unreadable"
+
+@dataclass
+class BoundingBox:
+    """
+    Axis-aligned bounding box with explicit coordinate space.
+    coord_space is strictly either 'pdf_points' (PyMuPDF page display space)
+    or 'image_pixels' (rendered raster pixmap space) — never mixed.
+    """
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    coord_space: str = "pdf_points"
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "x0": round(float(self.x0), 2),
+            "y0": round(float(self.y0), 2),
+            "x1": round(float(self.x1), 2),
+            "y1": round(float(self.y1), 2),
+            "coord_space": self.coord_space,
+        }
+
+@dataclass
+class ExtractedRegion:
+    """Normalized text region preserving origin, offsets, confidence and separated coordinates."""
+    text: str
+    page_number: int
+    origin: ContentOrigin = ContentOrigin.NATIVE_TEXT
+    pdf_bbox: Optional[BoundingBox] = None
+    image_bbox: Optional[BoundingBox] = None
+    confidence: Optional[float] = None
+    char_start: int = 0
+    char_end: int = 0
+    line_index: Optional[int] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "text": self.text,
+            "page_number": self.page_number,
+            "origin": self.origin.value,
+            "pdf_bbox": self.pdf_bbox.to_dict() if self.pdf_bbox else None,
+            "image_bbox": self.image_bbox.to_dict() if self.image_bbox else None,
+            "confidence": round(float(self.confidence), 4) if self.confidence is not None else None,
+            "char_start": self.char_start,
+            "char_end": self.char_end,
+            "line_index": self.line_index,
+        }
+
+@dataclass
+class OCRResult:
+    """Normalized result returned by any local IOCRProvider for a single page."""
+    page_number: int
+    text: str = ""
+    regions: List[ExtractedRegion] = field(default_factory=list)
+    average_confidence: Optional[float] = None
+    origin: ContentOrigin = ContentOrigin.OCR
+    engine: str = ""
+    language: str = ""
+    render_dpi: int = 0
+    image_width: int = 0
+    image_height: int = 0
+    page_width_pts: float = 0.0
+    page_height_pts: float = 0.0
+    processing_time_ms: float = 0.0
+    error: Optional[str] = None
+    low_confidence: bool = False
+
+@dataclass
+class PageOCRReport:
+    """Per-page extraction and OCR status report (contains zero PII)."""
+    page_number: int
+    classification: str
+    status: str
+    origin: Optional[str] = None
+    requires_ocr: bool = False
+    ocr_applied: bool = False
+    average_confidence: Optional[float] = None
+    needs_manual_review: bool = False
+    has_visual_content: bool = False
+    reason: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "page_number": self.page_number,
+            "classification": self.classification,
+            "status": self.status,
+            "origin": self.origin,
+            "requires_ocr": self.requires_ocr,
+            "ocr_applied": self.ocr_applied,
+            "average_confidence": round(float(self.average_confidence), 4) if self.average_confidence is not None else None,
+            "needs_manual_review": self.needs_manual_review,
+            "has_visual_content": self.has_visual_content,
+            "reason": self.reason,
+        }
+
 @dataclass
 class PIIEntity:
     """Represents a single detected or manual personal identification item."""
@@ -62,6 +182,10 @@ class PIIEntity:
     replacement_value: Optional[str] = None
     is_manual: bool = False
     validation_details: Optional[str] = None
+    content_origin: str = ContentOrigin.NATIVE_TEXT.value
+    ocr_confidence: Optional[float] = None
+    bounding_boxes: List[Dict[str, Any]] = field(default_factory=list)
+    requires_manual_review: bool = False
 
 @dataclass
 class DocumentJob:
@@ -86,3 +210,5 @@ class DocumentJob:
     busy: bool = False
     analysis_partial: bool = False
     partial_reason: Optional[str] = None
+    ocr_summary: Optional[Dict[str, Any]] = None
+    has_unredactable_scanned_pages: bool = False
