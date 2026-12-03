@@ -31,6 +31,7 @@ class PageOCRReportDTO(BaseModel):
     average_confidence: Optional[float] = None
     needs_manual_review: bool = False
     has_visual_content: bool = False
+    has_unanalyzed_images: bool = False
     reason: Optional[str] = None
 
 class OCRDocumentSummaryDTO(BaseModel):
@@ -39,6 +40,7 @@ class OCRDocumentSummaryDTO(BaseModel):
     language: str = "spa"
     total_pages: int = 0
     digital_pages: List[int] = Field(default_factory=list)
+    digital_pages_with_images: List[int] = Field(default_factory=list)
     existing_ocr_pages: List[int] = Field(default_factory=list)
     ocr_processed_pages: List[int] = Field(default_factory=list)
     ocr_low_confidence_pages: List[int] = Field(default_factory=list)
@@ -50,6 +52,8 @@ class OCRDocumentSummaryDTO(BaseModel):
     scanned_or_visual_pages: List[int] = Field(default_factory=list)
     is_mixed_document: bool = False
     visual_redaction_blocked: bool = False
+    requires_visual_redaction: bool = False
+    review_required_reasons: List[str] = Field(default_factory=list)
     pages: List[PageOCRReportDTO] = Field(default_factory=list)
 
 class DocumentUploadResponseDTO(BaseModel):
@@ -75,6 +79,9 @@ class AnalysisResponseDTO(BaseModel):
     partial_reason: Optional[str] = None
     ocr_summary: Optional[OCRDocumentSummaryDTO] = None
     visual_redaction_blocked: bool = False
+    requires_visual_redaction: bool = False
+    review_required: bool = False
+    review_required_reasons: List[str] = Field(default_factory=list)
 
 class EntityUpdateItemDTO(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -103,6 +110,9 @@ class AnonymizeResponseDTO(BaseModel):
     stats: Dict[str, Any]
     analysis_partial: bool = False
     partial_reason: Optional[str] = None
+    visual_redaction_applied: bool = False
+    visually_redacted_pages: List[int] = Field(default_factory=list)
+    verification_details: Dict[str, Any] = Field(default_factory=dict)
 
 class HealthResponseDTO(BaseModel):
     status: str

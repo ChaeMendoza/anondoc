@@ -2,7 +2,6 @@ services:
   anondoc:
     build: .
     container_name: anondoc-app
-    userns_mode: "keep-id:uid=1001,gid=1001"
     ports:
       # Solo loopback del host. Para exponerlo use un reverse proxy con TLS y autenticación.
       - "127.0.0.1:8000:8000"
@@ -10,29 +9,40 @@ services:
       - ANONDOC_HOST=0.0.0.0 # dentro del contenedor; el acceso externo lo limita el mapeo de puertos
       - ANONDOC_PORT=8000
       - ANONDOC_DEBUG=false
+      - ANONDOC_ENABLE_DOCS=false
       - ANONDOC_JOB_TTL=1800
-      - ANONDOC_MAX_FILE_SIZE=104857600 # 100 MB
-      - ANONDOC_MAX_PAGES=500
-      - ANONDOC_WORKER_TIMEOUT=300
-      - ANONDOC_WORKER_CPU=300
-      - ANONDOC_WORKER_MEMORY=2147483648 # 2 GB
-      - ANONDOC_WORKER_MAX_OUTPUT=52428800 # 50 MB
-      - ANONDOC_RATE_LIMIT=600
-      - ANONDOC_UPLOAD_RATE_LIMIT=100
+      - ANONDOC_MAX_FILE_SIZE=26214400 # 25 MB
+      - ANONDOC_MAX_PAGES=150
+      - ANONDOC_MAX_IMAGE_DIMENSION=32768
+      - ANONDOC_MAX_IMAGE_PIXELS_PER_IMAGE=40000000
+      - ANONDOC_MAX_IMAGE_PIXELS_PER_PAGE=50000000
+      - ANONDOC_MAX_IMAGE_PIXELS=2500000000
+      - ANONDOC_MAX_CONCURRENT_JOBS=2
+      - ANONDOC_WORKER_TIMEOUT=60
+      - ANONDOC_WORKER_CPU=60
+      - ANONDOC_WORKER_MEMORY=1073741824 # 1 GB por worker
+      - ANONDOC_WORKER_MAX_OUTPUT=20971520 # 20 MB
+      - ANONDOC_RATE_LIMIT=120
+      - ANONDOC_UPLOAD_RATE_LIMIT=10
       - ANONDOC_TEMP_DIR=/tmp/anondoc
+      # Fase 1: OCR local selectivo por página (Tesseract 5 + español + OSD)
       - ANONDOC_ENABLE_OCR=true
       - ANONDOC_OCR_ENGINE=tesseract
       - ANONDOC_OCR_LANG=spa
       - ANONDOC_OCR_DPI=200
-      - ANONDOC_ENABLE_GLINER=true
-      - ANONDOC_GLINER_TIMEOUT=1500
-      - HF_HOME=/cache/huggingface
+      - ANONDOC_OCR_THREADS=1
+      - ANONDOC_OCR_ENABLE_OSD=true
+      - ANONDOC_OCR_BATCH_PAGES=10
+      - ANONDOC_MAX_ANALYSIS_TIMEOUT=600
+      # Fase 2: Anonimización visual irreversible por lotes y verificación OCR independiente
+      - ANONDOC_VISUAL_REDACTION_DPI=200
+      - ANONDOC_VISUAL_REDACTION_MARGIN_PTS=3.0
+      - ANONDOC_VISUAL_REDACTION_BATCH_PAGES=5
+      - ANONDOC_MAX_ANONYMIZE_TIMEOUT=900
+      # Motor semántico local opcional (GLiNER): desactivado por defecto en la imagen base.
+      # Actívelo solo si instala `gliner` y monta la caché offline del modelo.
+      - ANONDOC_ENABLE_GLINER=false
       - HF_HUB_OFFLINE=1
-      - PYTHONPATH=/app:/venv_pkgs
-    volumes:
-      - ./anondoc:/app/anondoc:ro,Z
-      - ./.venv/lib/python3.12/site-packages:/venv_pkgs:ro,Z
-      - /home/chae/.cache/huggingface:/cache/huggingface:ro,Z
     # Los documentos solo viven en memoria RAM (tmpfs) y desaparecen al detener el contenedor.
     tmpfs:
       - /tmp/anondoc:rw,noexec,nosuid,nodev,size=512m,mode=1777
@@ -42,6 +52,6 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 512
-    mem_limit: 4g
-    cpus: 10.0
+    mem_limit: 2g
+    cpus: 2.0
     restart: unless-stopped

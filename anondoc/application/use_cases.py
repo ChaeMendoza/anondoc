@@ -181,6 +181,54 @@ def enrich_entities_with_ocr_metadata(
 
         enriched.append(ent)
 
+    # Cross-occurrence bbox propagation across OCR blocks (mirrors digital PDFEngine's
+    # all-pages search for every selected entity, preventing unmasked duplicate occurrences).
+    ocr_blocks = [
+        blk for blk in blocks
+        if (blk.get("metadata") or {}).get("regions")
+        and (
+            (blk.get("metadata") or {}).get("content_origin") == ContentOrigin.OCR.value
+            or (blk.get("metadata") or {}).get("is_scanned")
+        )
+    ]
+    if ocr_blocks:
+        for ent in enriched:
+            orig_clean = re.sub(r"\s+", " ", ent.original_text or "").strip()
+            if len(orig_clean) < 3:
+                continue
+            token_expr = r"\s+".join(re.escape(tok) for tok in orig_clean.split())
+            if len(orig_clean) < 5 and orig_clean.isalpha():
+                patterns = [re.compile(rf"(?<!\w){token_expr}(?!\w)", re.IGNORECASE)]
+            else:
+                patterns = [re.compile(token_expr, re.IGNORECASE)]
+            # Mirror VisualRedactionVerifier's digit check for IDs/phones/cards/accounts formatted with
+            # different separators (e.g. "098-765-4321" vs "098 765 4321" vs "0987654321").
+            orig_digits = re.sub(r"\D", "", orig_clean)
+            if len(orig_digits) >= 7:
+                patterns.append(
+                    re.compile(r"[\s.\-/()+]*".join(orig_digits))
+                )
+            existing_keys = {
+                (b.get("page"), b.get("x0"), b.get("y0"), b.get("x1"), b.get("y1"))
+                for b in ent.bounding_boxes
+            }
+            for blk in ocr_blocks:
+                blk_text = blk.get("text") or ""
+                meta = blk.get("metadata") or {}
+                regions = meta.get("regions") or []
+                pnum = meta.get("page_number")
+                for pat in patterns:
+                    for m in pat.finditer(blk_text):
+                        m_regs = [
+                            r for r in regions
+                            if r.get("char_start", 0) < m.end() and r.get("char_end", 0) > m.start()
+                        ]
+                        for box in _merge_line_bboxes(m_regs, pnum):
+                            key = (box.get("page"), box.get("x0"), box.get("y0"), box.get("x1"), box.get("y1"))
+                            if key not in existing_keys:
+                                existing_keys.add(key)
+                                ent.bounding_boxes.append(box)
+
     return enriched
 
 
@@ -231,6 +279,7 @@ class DocumentUseCases:
                 status=JobStatus.UPLOADED,
                 access_token_hash=token_hash,
                 limitations=info.get("limitations", []),
+                page_count=int(info.get("pages", 0) or 0),
             )
             job_manager.create_job(job)
         except (WorkerError, DocumentRejected) as exc:
@@ -253,8 +302,82 @@ class DocumentUseCases:
         )
 
     # ------------------------------------------------------------------ analysis
+    def _extract_with_worker(self, job: DocumentJob, started: float) -> Dict[str, Any]:
+        """
+        Runs document extraction in the isolated worker.
+        For large PDFs (> OCR_BATCH_PAGES), executes bounded sequential page batches
+        so every worker invocation stays within per-worker timeout/CPU/output/RAM caps
+        while enforcing a strict document-level wall-clock budget (MAX_ANALYSIS_TIMEOUT_SECONDS).
+        """
+        cwd = str(self.storage.get_job_dir(job.job_id))
+        batch_size = max(1, int(AppConfig.OCR_BATCH_PAGES))
+
+        if job.format != DocumentFormat.PDF or job.page_count <= batch_size:
+            extract_req: Dict[str, Any] = {
+                "op": "extract",
+                "fmt": job.format.value,
+                "path": job.original_path,
+                "size": job.file_size_bytes,
+            }
+            if job.format == DocumentFormat.PDF:
+                extract_req["ocr"] = AppConfig.ocr_settings()
+            return run_worker(extract_req, cwd=cwd)
+
+        from anondoc.infrastructure.engines.pdf_engine import PDFEngine
+
+        all_blocks: List[Dict[str, Any]] = []
+        batch_summaries: List[Dict[str, Any]] = []
+        static_limits: List[str] = []
+        ocr_cfg = AppConfig.ocr_settings()
+        max_total_timeout = float(AppConfig.MAX_ANALYSIS_TIMEOUT_SECONDS)
+
+        for page_start in range(0, job.page_count, batch_size):
+            if (time.monotonic() - started) > max_total_timeout:
+                raise WorkerError(
+                    "timeout",
+                    "El análisis del documento excedió el tiempo máximo global permitido.",
+                )
+            page_end = min(job.page_count, page_start + batch_size)
+            batch_resp = run_worker(
+                {
+                    "op": "extract",
+                    "fmt": "pdf",
+                    "path": job.original_path,
+                    "size": job.file_size_bytes,
+                    "ocr": ocr_cfg,
+                    "page_start": page_start,
+                    "page_end": page_end,
+                },
+                cwd=cwd,
+            )
+            all_blocks.extend(batch_resp.get("blocks") or [])
+            if batch_resp.get("ocr_summary"):
+                batch_summaries.append(batch_resp["ocr_summary"])
+            if not static_limits:
+                # Preserve non-OCR PDF structural warnings (attachments, forms) from inspector.
+                for lim in batch_resp.get("limitations") or []:
+                    if (
+                        "adjuntos" in lim
+                        or "formularios" in lim
+                    ) and lim not in static_limits:
+                        static_limits.append(lim)
+
+        merged_summary, merged_ocr_limits = PDFEngine.merge_ocr_summaries(batch_summaries)
+        combined_limits = list(static_limits)
+        for lim in merged_ocr_limits:
+            if lim not in combined_limits:
+                combined_limits.append(lim)
+
+        return {
+            "ok": True,
+            "blocks": all_blocks,
+            "ocr_summary": merged_summary,
+            "limitations": combined_limits,
+            "pages": job.page_count,
+        }
+
     def analyze_document(self, job: DocumentJob) -> AnalysisResponseDTO:
-        if job.status not in (JobStatus.UPLOADED, JobStatus.ANALYZED):
+        if job.status not in (JobStatus.UPLOADED, JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED, JobStatus.FAILED):
             raise JobStateError("El trabajo no admite análisis en su estado actual.")
         if not job_manager.begin_operation(job):
             raise JobBusy()
@@ -262,18 +385,7 @@ class DocumentUseCases:
         try:
             job.status = JobStatus.ANALYZING
             try:
-                extract_req = {
-                    "op": "extract",
-                    "fmt": job.format.value,
-                    "path": job.original_path,
-                    "size": job.file_size_bytes,
-                }
-                if job.format == DocumentFormat.PDF:
-                    extract_req["ocr"] = AppConfig.ocr_settings()
-                resp = run_worker(
-                    extract_req,
-                    cwd=str(self.storage.get_job_dir(job.job_id)),
-                )
+                resp = self._extract_with_worker(job, started)
             except WorkerError as exc:
                 job.status = JobStatus.UPLOADED
                 security_log.warning("event=analysis_failed job=%s code=%s", job.job_id, exc.code)
@@ -286,6 +398,12 @@ class DocumentUseCases:
             )
             job.entities = entities[: AppConfig.MAX_ENTITIES_PER_JOB]
             job.ocr_summary = resp.get("ocr_summary") if job.format == DocumentFormat.PDF else None
+            job.requires_visual_redaction = bool(
+                job.ocr_summary and job.ocr_summary.get("requires_visual_redaction")
+            )
+            job.review_required_reasons = list(
+                (job.ocr_summary or {}).get("review_required_reasons") or []
+            )
             job.has_unredactable_scanned_pages = bool(
                 job.ocr_summary and job.ocr_summary.get("visual_redaction_blocked")
             )
@@ -301,7 +419,7 @@ class DocumentUseCases:
                 if partial_warn not in base_limits:
                     base_limits.append(partial_warn)
             job.limitations = base_limits
-            job.status = JobStatus.ANALYZED
+            job.status = JobStatus.REVIEW_REQUIRED if job.has_unredactable_scanned_pages else JobStatus.ANALYZED
             job_manager.update_job(job)
             ops_log.info("op=analyze job=%s result=ok entities=%d duration_ms=%d",
                          job.job_id, len(job.entities), (time.monotonic() - started) * 1000)
@@ -312,7 +430,7 @@ class DocumentUseCases:
             job_manager.end_operation(job)
 
     def update_detections(self, job: DocumentJob, request: UpdateDetectionsRequestDTO) -> AnalysisResponseDTO:
-        if job.status != JobStatus.ANALYZED:
+        if job.status not in (JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED):
             raise JobStateError("El trabajo no admite cambios en su estado actual.")
         existing = {e.id: e for e in job.entities}
         updated: List[PIIEntity] = []
@@ -347,17 +465,175 @@ class DocumentUseCases:
         return self.analysis_summary(job)
 
     # ------------------------------------------------------------------ anonymization
+    def _anonymize_with_worker(
+        self,
+        job: DocumentJob,
+        request: AnonymizeRequestDTO,
+        out_path: str,
+        started: float,
+    ) -> Dict[str, Any]:
+        """
+        Runs anonymization & independent verification inside the isolated worker.
+        For large scanned/mixed PDFs (> VISUAL_REDACTION_BATCH_PAGES), executes bounded
+        sequential page batches (each redacted + independently verified by pixel & OCR),
+        then assembles the verified batches into the final scrubbed PDF inside a worker.
+        Always cleans up all intermediate batch PDFs in finally (fail-closed).
+        """
+        cwd_path = self.storage.get_job_dir(job.job_id)
+        cwd = str(cwd_path)
+        serialized_entities = [
+            {
+                "id": e.id,
+                "category": e.category.value,
+                "original_text": e.original_text,
+                "selected": e.selected,
+                "page_or_section": e.page_or_section,
+                "is_manual": e.is_manual,
+                "content_origin": e.content_origin,
+                "bounding_boxes": e.bounding_boxes,
+            }
+            for e in job.entities
+        ]
+        batch_size = max(1, int(AppConfig.VISUAL_REDACTION_BATCH_PAGES))
+
+        if (
+            job.format != DocumentFormat.PDF
+            or not job.requires_visual_redaction
+            or job.page_count <= batch_size
+        ):
+            worker_req: Dict[str, Any] = {
+                "op": "anonymize",
+                "fmt": job.format.value,
+                "path": job.original_path,
+                "size": job.file_size_bytes,
+                "output": out_path,
+                "strategy": request.strategy.value,
+                "placeholder": request.custom_placeholder,
+                "entities": serialized_entities,
+            }
+            if job.format == DocumentFormat.PDF:
+                worker_req["ocr"] = AppConfig.ocr_settings()
+            return run_worker(worker_req, cwd=cwd)
+
+        ocr_cfg = AppConfig.ocr_settings()
+        max_total_timeout = float(AppConfig.MAX_ANONYMIZE_TIMEOUT_SECONDS)
+        batch_paths: List[str] = []
+        visual_pages: List[int] = []
+        combined_warnings: List[str] = []
+        agg_details: Dict[str, Any] = {
+            "structural_passed": True,
+            "pixel_mask_passed": True,
+            "ocr_verification_passed": True,
+            "pages_verified": 0,
+            "regions_pixel_verified": 0,
+            "batches_processed": 0,
+        }
+
+        try:
+            for batch_idx, page_start in enumerate(range(0, job.page_count, batch_size)):
+                if (time.monotonic() - started) > max_total_timeout:
+                    raise WorkerError(
+                        "timeout",
+                        "La anonimización visual del documento excedió el tiempo máximo global permitido.",
+                    )
+                page_end = min(job.page_count, page_start + batch_size)
+                batch_file = str(cwd_path / f"batch_{batch_idx}.pdf")
+                batch_paths.append(batch_file)
+
+                batch_resp = run_worker(
+                    {
+                        "op": "anonymize",
+                        "fmt": "pdf",
+                        "path": job.original_path,
+                        "size": job.file_size_bytes,
+                        "output": batch_file,
+                        "strategy": request.strategy.value,
+                        "placeholder": request.custom_placeholder,
+                        "entities": serialized_entities,
+                        "ocr": ocr_cfg,
+                        "page_start": page_start,
+                        "page_end": page_end,
+                    },
+                    cwd=cwd,
+                )
+                for w in batch_resp.get("warnings") or []:
+                    if w not in combined_warnings:
+                        combined_warnings.append(w)
+
+                b_details = batch_resp.get("verification_details") or {}
+                agg_details["structural_passed"] = agg_details["structural_passed"] and bool(
+                    b_details.get("structural_passed", True)
+                )
+                agg_details["pixel_mask_passed"] = agg_details["pixel_mask_passed"] and bool(
+                    b_details.get("pixel_mask_passed", True)
+                )
+                agg_details["ocr_verification_passed"] = agg_details["ocr_verification_passed"] and bool(
+                    b_details.get("ocr_verification_passed", True)
+                )
+                agg_details["pages_verified"] += int(b_details.get("pages_verified", 0))
+                agg_details["regions_pixel_verified"] += int(b_details.get("regions_pixel_verified", 0))
+                agg_details["batches_processed"] += 1
+                visual_pages.extend(batch_resp.get("visually_redacted_pages") or [])
+
+                if not batch_resp.get("verification_passed"):
+                    return {
+                        "ok": True,
+                        "verification_passed": False,
+                        "warnings": combined_warnings,
+                        "visual_redaction_applied": True,
+                        "visually_redacted_pages": sorted(set(visual_pages)),
+                        "verification_details": agg_details,
+                    }
+
+            if (time.monotonic() - started) > max_total_timeout:
+                raise WorkerError(
+                    "timeout",
+                    "La anonimización visual del documento excedió el tiempo máximo global permitido.",
+                )
+
+            assemble_resp = run_worker(
+                {
+                    "op": "assemble_pdf",
+                    "batch_paths": batch_paths,
+                    "output": out_path,
+                    "expected_pages": job.page_count,
+                    "visual_pages": sorted(set(visual_pages)),
+                    "entities": serialized_entities,
+                },
+                cwd=cwd,
+            )
+            for w in assemble_resp.get("warnings") or []:
+                if w not in combined_warnings:
+                    combined_warnings.append(w)
+
+            final_passed = bool(assemble_resp.get("verification_passed"))
+            if not final_passed:
+                agg_details["structural_passed"] = False
+
+            return {
+                "ok": True,
+                "verification_passed": final_passed,
+                "warnings": combined_warnings,
+                "visual_redaction_applied": True,
+                "visually_redacted_pages": sorted(set(visual_pages)),
+                "verification_details": agg_details,
+            }
+        finally:
+            for bp in batch_paths:
+                self.storage.remove_file(bp)
+                bp_path = Path(bp)
+                self.storage.remove_file(str(bp_path.with_name(f".{bp_path.name}.tmp")))
+
     def anonymize_document(self, job: DocumentJob, request: AnonymizeRequestDTO) -> AnonymizeResponseDTO:
-        if job.status != JobStatus.ANALYZED:
+        if job.status not in (JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED):
             raise JobStateError("El documento debe analizarse antes de anonimizarse.")
-        if job.has_unredactable_scanned_pages:
-            scanned = (job.ocr_summary or {}).get("scanned_or_visual_pages") or []
-            pages_desc = f" (páginas {', '.join(str(p) for p in scanned)})" if scanned else ""
-            security_log.warning("event=anonymize_blocked_scanned_pdf job=%s", job.job_id)
+        if job.has_unredactable_scanned_pages or job.status == JobStatus.REVIEW_REQUIRED:
+            reasons_txt = " ".join(job.review_required_reasons) if job.review_required_reasons else (
+                "El documento presenta páginas escaneadas que requieren revisión manual previa."
+            )
+            security_log.warning("event=anonymize_blocked_review_required job=%s", job.job_id)
             raise VisualRedactionUnsupported(
-                f"Este documento contiene páginas escaneadas o basadas en imágenes{pages_desc}. "
-                "La anonimización visual irreversible sobre imágenes aún no está disponible en esta fase; "
-                "por seguridad, AnonDoc impide generar un resultado que podría conservar datos personales visibles."
+                f"Anonimización bloqueada por seguridad (revisión manual requerida): {reasons_txt}"
             )
         if not job_manager.begin_operation(job):
             raise JobBusy()
@@ -366,49 +642,39 @@ class DocumentUseCases:
         try:
             job.status = JobStatus.ANONYMIZING
             try:
-                resp = run_worker(
-                    {
-                        "op": "anonymize",
-                        "fmt": job.format.value,
-                        "path": job.original_path,
-                        "size": job.file_size_bytes,
-                        "output": out_path,
-                        "strategy": request.strategy.value,
-                        "placeholder": request.custom_placeholder,
-                        "entities": [
-                            {
-                                "id": e.id,
-                                "category": e.category.value,
-                                "original_text": e.original_text,
-                                "selected": e.selected,
-                                "content_origin": e.content_origin,
-                            }
-                            for e in job.entities
-                        ],
-                    },
-                    cwd=str(self.storage.get_job_dir(job.job_id)),
-                )
+                resp = self._anonymize_with_worker(job, request, out_path, started)
             except WorkerError as exc:
                 self.storage.remove_file(out_path)
-                job.status = JobStatus.ANALYZED
+                out_p = Path(out_path)
+                self.storage.remove_file(str(out_p.with_name(f".{out_p.name}.tmp")))
+                job.status = JobStatus.FAILED
                 security_log.warning("event=anonymize_failed job=%s code=%s", job.job_id, exc.code)
                 raise
 
             if not resp.get("verification_passed"):
                 self.storage.remove_file(out_path)
-                job.status = JobStatus.ANALYZED
+                out_p = Path(out_path)
+                self.storage.remove_file(str(out_p.with_name(f".{out_p.name}.tmp")))
+                job.status = JobStatus.FAILED
                 security_log.warning("event=verification_failed job=%s", job.job_id)
                 raise VerificationFailed("; ".join(resp.get("warnings", [])))
 
             selected_count = sum(1 for e in job.entities if e.selected)
+            visual_applied = bool(resp.get("visual_redaction_applied", False))
+            visual_pages = list(resp.get("visually_redacted_pages") or [])
+            verify_details = dict(resp.get("verification_details") or {})
+
             job.anonymized_path = out_path
-            job.status = JobStatus.COMPLETED
+            job.status = JobStatus.PARTIAL if job.analysis_partial else JobStatus.COMPLETED
             job.strategy = request.strategy
             job.warnings = resp.get("warnings", [])
             job.stats = {
                 "total_selected": selected_count,
                 "verification_passed": True,
                 "strategy": request.strategy.value,
+                "visual_redaction_applied": visual_applied,
+                "visually_redacted_pages": visual_pages,
+                "verification_details": verify_details,
             }
             # Data minimization: the original and the detected values are not kept after success.
             self.storage.remove_file(job.original_path)
@@ -416,7 +682,8 @@ class DocumentUseCases:
             job.entities = []
             job.pseudonym_map.clear()
             job_manager.update_job(job)
-            ops_log.info("op=anonymize job=%s result=ok duration_ms=%d", job.job_id, (time.monotonic() - started) * 1000)
+            ops_log.info("op=anonymize job=%s result=ok visual=%s duration_ms=%d",
+                         job.job_id, visual_applied, (time.monotonic() - started) * 1000)
 
             return AnonymizeResponseDTO(
                 job_id=job.job_id,
@@ -428,16 +695,21 @@ class DocumentUseCases:
                 stats=job.stats,
                 analysis_partial=job.analysis_partial,
                 partial_reason=job.partial_reason,
+                visual_redaction_applied=visual_applied,
+                visually_redacted_pages=visual_pages,
+                verification_details=verify_details,
             )
         finally:
             if job.status == JobStatus.ANONYMIZING:
                 self.storage.remove_file(out_path)
+                out_p = Path(out_path)
+                self.storage.remove_file(str(out_p.with_name(f".{out_p.name}.tmp")))
                 job.status = JobStatus.ANALYZED
             job_manager.end_operation(job)
 
     def get_download_path(self, job: DocumentJob) -> Tuple[str, str, str]:
         """Returns (file_path, download_name, media_type)."""
-        if job.status != JobStatus.COMPLETED or not job.anonymized_path or not Path(job.anonymized_path).exists():
+        if job.status not in (JobStatus.COMPLETED, JobStatus.PARTIAL) or not job.anonymized_path or not Path(job.anonymized_path).exists():
             raise FileNotFoundError("Documento anonimizado no disponible.")
         ext = Path(job.anonymized_path).suffix
         return job.anonymized_path, f"anonymized_{job.job_id[:8]}{ext}", MEDIA_TYPES[job.format]
@@ -480,6 +752,9 @@ class DocumentUseCases:
             partial_reason=job.partial_reason,
             ocr_summary=OCRDocumentSummaryDTO(**job.ocr_summary) if job.ocr_summary else None,
             visual_redaction_blocked=job.has_unredactable_scanned_pages,
+            requires_visual_redaction=job.requires_visual_redaction,
+            review_required=job.has_unredactable_scanned_pages,
+            review_required_reasons=list(job.review_required_reasons),
         )
 
     def purge_expired(self) -> int:

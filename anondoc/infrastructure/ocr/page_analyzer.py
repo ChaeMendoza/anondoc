@@ -1,36 +1,52 @@
 """
 Multi-signal PDF page classifier for intelligent per-page OCR routing.
 
-Avoids naive text-length checks so short digital pages (titles, annexes)
-are not confused with scanned pages, pre-existing OCR layers are recognized
-and reused, and empty pages skip OCR completely.
+Conservative / fail-closed raster detection:
+- Aggregates tiled/stripped scans (horizontal or vertical strips) before checking coverage.
+- Detects small cropped raster images on textless pages (preventing empty-page bypasses).
+- Detects full-page raster backgrounds overlaid with digital text as MIXED.
+- Recognizes and reuses pre-existing invisible OCR layers (render mode 3 / GlyphLessFont).
+- Avoids confusing short digital pages (titles, annexes) with scanned pages.
 """
 import re
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
+import pymupdf
+
 from anondoc.domain.entities import BoundingBox, PageClassification
 
 _WORD_RE = re.compile(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]{2,}")
 
-# Justified structural thresholds (document-independent ratios & pixel floors):
-# - MIN_SCAN_IMAGE_COVERAGE: raster image area relative to page area required to treat a
-#   textless page as a scan (5% excludes tiny 16x16 icons/spacers while keeping cropped slips/IDs).
-# - SUBSTANTIAL_IMAGE_COVERAGE: raster coverage suggesting a full/half-page scanned background (55%).
-# - FULL_SCAN_MIXED_COVERAGE: dominant raster background when small digital headers/footers exist (65%).
+# Justified structural thresholds:
+# - MIN_AGGREGATE_SCAN_COVERAGE: union raster coverage on a textless page required to classify
+#   as SCANNED (0.5% catches small cropped IDs/slips and aggregated horizontal/vertical strips).
+# - SUBSTANTIAL_IMAGE_COVERAGE: union raster coverage suggesting a full/half-page scanned background (55%).
+# - FULL_SCAN_MIXED_COVERAGE: dominant raster background when minimal digital headers/footers exist (65%).
+# - FULL_BACKGROUND_COVERAGE / FULL_BACKGROUND_SINGLE_COVERAGE: full-page raster background overlaid with
+#   digital text (e.g. filled scanned form or certificate template) -> MIXED (fail-closed).
 # - INVISIBLE_TEXT_OCR_RATIO: fraction of characters drawn with PDF render mode 3 (invisible text),
 #   characteristic of pre-existing OCR layers produced by OCRmyPDF/Acrobat/Tesseract/ABBYY.
-# - MIN_PRINTABLE_RATIO: minimum ratio of valid printable characters to detect broken ToUnicode CMaps.
-# - MIN_IMAGE_DIM_PX: minimum raster pixel dimensions to consider an image text-bearing.
-MIN_SCAN_IMAGE_COVERAGE = 0.05
+# - MIN_STRIP_LONG_PX / MIN_STRIP_SHORT_PX: minimum dimensions for an individual strip/tile so
+#   scanner strips (e.g. 1654x16 or 16x2339) are aggregated while 1x1/8x8 spacers are ignored.
+# - MIN_MEANINGFUL_IMG_LONG_PX / MIN_MEANINGFUL_IMG_SHORT_PX: minimum dimensions for a single
+#   cropped image on a textless page to be considered potentially text-bearing.
+MIN_AGGREGATE_SCAN_COVERAGE = 0.005
 SUBSTANTIAL_IMAGE_COVERAGE = 0.55
 FULL_SCAN_MIXED_COVERAGE = 0.65
+FULL_BACKGROUND_COVERAGE = 0.85
+FULL_BACKGROUND_SINGLE_COVERAGE = 0.80
 INVISIBLE_TEXT_OCR_RATIO = 0.70
 MIN_PRINTABLE_RATIO = 0.75
 GARBLED_PRINTABLE_RATIO = 0.50
-MIN_IMAGE_WIDTH_PX = 100
-MIN_IMAGE_HEIGHT_PX = 40
-# Thresholds for distinguishing a digital page with an embedded figure vs a full-page scan with a stamped header/footer.
+
+MIN_STRIP_LONG_PX = 48
+MIN_STRIP_SHORT_PX = 4
+MIN_MEANINGFUL_IMG_LONG_PX = 60
+MIN_MEANINGFUL_IMG_SHORT_PX = 20
+MIN_BACKGROUND_DIM_PX = 400
+
+# Thresholds for distinguishing a digital page with a small figure vs a scan with a stamped header/footer.
 MIXED_MAX_NATIVE_ALNUM = 60
 MIXED_MAX_NATIVE_WORDS = 10
 MIN_EXISTING_OCR_ALNUM = 10
@@ -52,12 +68,14 @@ class PageMetrics:
     substantial_image_count: int = 0
     image_coverage_ratio: float = 0.0
     max_image_coverage: float = 0.0
+    max_image_dim_px: int = 0
+    has_meaningful_raster: bool = False
     drawing_count: int = 0
     native_line_bboxes: List[BoundingBox] = field(default_factory=list)
 
 
 class PageAnalyzer:
-    """Classifies individual PDF pages using text, font/render-mode, and raster-image signals."""
+    """Classifies individual PDF pages using text, font/render-mode, and aggregated raster-image signals."""
 
     @staticmethod
     def _compute_text_signals(page) -> Tuple[int, int, int, float, float, bool, List[BoundingBox]]:
@@ -67,11 +85,11 @@ class PageAnalyzer:
         alnum_count = sum(1 for c in non_ws if c.isalnum())
         word_count = len(_WORD_RE.findall(raw_text))
 
-        if char_count > 0:
-            bad = sum(1 for c in non_ws if c == "\ufffd" or (ord(c) < 32 and c not in "\t\n\r"))
-            printable_ratio = (char_count - bad) / float(char_count)
-        else:
-            printable_ratio = 1.0
+        if char_count == 0:
+            return 0, 0, 0, 1.0, 0.0, False, []
+
+        bad = sum(1 for c in non_ws if c == "\ufffd" or (ord(c) < 32 and c not in "\t\n\r"))
+        printable_ratio = (char_count - bad) / float(char_count)
 
         invisible_chars = 0
         total_trace_chars = 0
@@ -96,7 +114,8 @@ class PageAnalyzer:
 
         line_bboxes: List[BoundingBox] = []
         try:
-            text_dict = page.get_text("dict") or {}
+            # Exclude TEXT_PRESERVE_IMAGES so PyMuPDF never decodes raster streams just to inspect text lines.
+            text_dict = page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT) or {}
             for blk in text_dict.get("blocks", []):
                 if blk.get("type") != 0:
                     continue
@@ -128,13 +147,31 @@ class PageAnalyzer:
         )
 
     @staticmethod
-    def _compute_image_signals(page) -> Tuple[int, int, float, float]:
+    def _is_strip_or_raster(w_px: int, h_px: int) -> bool:
+        long_side = max(w_px, h_px)
+        short_side = min(w_px, h_px)
+        return (long_side >= MIN_STRIP_LONG_PX and short_side >= MIN_STRIP_SHORT_PX) or (w_px * h_px >= 1024)
+
+    @staticmethod
+    def _is_meaningful_single_image(w_px: int, h_px: int) -> bool:
+        long_side = max(w_px, h_px)
+        short_side = min(w_px, h_px)
+        return long_side >= MIN_MEANINGFUL_IMG_LONG_PX and short_side >= MIN_MEANINGFUL_IMG_SHORT_PX
+
+    @classmethod
+    def _compute_image_signals(cls, page) -> Tuple[int, int, float, float, int, bool]:
+        """
+        Aggregates ALL non-trivial placed images (including horizontal/vertical scan strips,
+        overlapping layers and small cropped scans) before evaluating coverage.
+        """
         rect = page.rect
         page_area = max(1.0, float(rect.width) * float(rect.height))
 
         image_count = 0
-        substantial_count = 0
+        raster_count = 0
         max_cov = 0.0
+        max_dim_px = 0
+        has_meaningful_single = False
         covered_rects: List[Tuple[float, float, float, float]] = []
 
         try:
@@ -144,39 +181,61 @@ class PageAnalyzer:
 
         for info in img_infos:
             image_count += 1
-            bbox = info.get("bbox")
             w_px = int(info.get("width", 0) or 0)
             h_px = int(info.get("height", 0) or 0)
-            if not bbox or len(bbox) != 4:
+            max_dim_px = max(max_dim_px, w_px, h_px)
+            if not cls._is_strip_or_raster(w_px, h_px):
                 continue
+
+            bbox = info.get("bbox")
+            if not bbox or len(bbox) != 4:
+                if cls._is_meaningful_single_image(w_px, h_px):
+                    raster_count += 1
+                    has_meaningful_single = True
+                continue
+
             x0 = max(rect.x0, float(bbox[0]))
             y0 = max(rect.y0, float(bbox[1]))
             x1 = min(rect.x1, float(bbox[2]))
             y1 = min(rect.y1, float(bbox[3]))
             if x1 <= x0 or y1 <= y0:
                 continue
+
             area = (x1 - x0) * (y1 - y0)
             cov = min(1.0, area / page_area)
-            if w_px >= MIN_IMAGE_WIDTH_PX and h_px >= MIN_IMAGE_HEIGHT_PX and cov >= MIN_SCAN_IMAGE_COVERAGE:
-                substantial_count += 1
-                covered_rects.append((x0, y0, x1, y1))
-                if cov > max_cov:
-                    max_cov = cov
+            raster_count += 1
+            covered_rects.append((x0, y0, x1, y1))
+            if cov > max_cov:
+                max_cov = cov
+            if cls._is_meaningful_single_image(w_px, h_px):
+                has_meaningful_single = True
 
-        # Fallback if page has images without bbox placement metadata
-        if image_count == 0:
-            raw_imgs = page.get_images(full=False) or []
+        # Fallback when page references image XObjects without placement metadata (e.g. Form XObjects).
+        raw_imgs = page.get_images(full=False) or []
+        if image_count == 0 and raw_imgs:
             for img in raw_imgs:
                 image_count += 1
                 w_px = int(img[2]) if len(img) > 2 else 0
                 h_px = int(img[3]) if len(img) > 3 else 0
-                if w_px >= MIN_IMAGE_WIDTH_PX and h_px >= MIN_IMAGE_HEIGHT_PX:
-                    substantial_count += 1
-                    max_cov = max(max_cov, 0.50)
+                max_dim_px = max(max_dim_px, w_px, h_px)
+                if cls._is_strip_or_raster(w_px, h_px):
+                    raster_count += 1
+                    if cls._is_meaningful_single_image(w_px, h_px):
+                        has_meaningful_single = True
+                        max_cov = max(max_cov, 0.50)
 
-        # Approximate union coverage without external geometry deps via sweep-line x-intervals.
-        total_cov = PageAnalyzer._union_area(covered_rects) / page_area if covered_rects else max_cov
-        return image_count, substantial_count, min(1.0, total_cov), min(1.0, max_cov)
+        # Exact geometric union coverage via sweep-line x-intervals (handles overlaps & tiled strips accurately).
+        total_cov = cls._union_area(covered_rects) / page_area if covered_rects else max_cov
+        total_cov = min(1.0, total_cov)
+
+        # Conservative raster signal: aggregated coverage >= 0.5%, OR meaningful cropped image,
+        # OR multiple tiled strips with non-negligible combined coverage.
+        has_meaningful_raster = bool(
+            total_cov >= MIN_AGGREGATE_SCAN_COVERAGE
+            or has_meaningful_single
+            or (raster_count >= 2 and total_cov >= 0.002)
+        )
+        return image_count, raster_count, total_cov, min(1.0, max_cov), max_dim_px, has_meaningful_raster
 
     @staticmethod
     def _union_area(rects: List[Tuple[float, float, float, float]]) -> float:
@@ -220,7 +279,14 @@ class PageAnalyzer:
             has_glyphless,
             line_bboxes,
         ) = cls._compute_text_signals(page)
-        image_count, substantial_imgs, image_cov, max_img_cov = cls._compute_image_signals(page)
+        (
+            image_count,
+            raster_count,
+            image_cov,
+            max_img_cov,
+            max_dim_px,
+            has_meaningful_raster,
+        ) = cls._compute_image_signals(page)
 
         try:
             drawing_count = len(page.get_drawings() or [])
@@ -237,9 +303,11 @@ class PageAnalyzer:
             invisible_text_ratio=invisible_ratio,
             has_glyphless_font=has_glyphless,
             image_count=image_count,
-            substantial_image_count=substantial_imgs,
+            substantial_image_count=raster_count,
             image_coverage_ratio=image_cov,
             max_image_coverage=max_img_cov,
+            max_image_dim_px=max_dim_px,
+            has_meaningful_raster=has_meaningful_raster,
             drawing_count=drawing_count,
             native_line_bboxes=line_bboxes,
         )
@@ -247,10 +315,10 @@ class PageAnalyzer:
         has_usable_text = alnum_count >= 1 and printable_ratio >= MIN_PRINTABLE_RATIO
         has_garbled_text = char_count > 0 and printable_ratio < GARBLED_PRINTABLE_RATIO
 
-        # 1. Pre-existing OCR layer: large background scan image + invisible (render mode 3) or GlyphLess text.
+        # 1. Pre-existing OCR layer: large scan background (single or tiled) + invisible/GlyphLess text.
         if (
             has_usable_text
-            and substantial_imgs > 0
+            and raster_count > 0
             and image_cov >= SUBSTANTIAL_IMAGE_COVERAGE
             and (invisible_ratio >= INVISIBLE_TEXT_OCR_RATIO or has_glyphless)
             and alnum_count >= MIN_EXISTING_OCR_ALNUM
@@ -262,13 +330,27 @@ class PageAnalyzer:
                 "La página ya contiene una capa de texto OCR aprovechable sobre una imagen escaneada.",
             )
 
-        # 2. Pure digital page or digital page with figures:
-        #    Even a very short digital page (e.g. 'Anexo 1') has no full-page scan background -> DIGITAL.
+        # 2. Pages with extractable native text
         if has_usable_text:
-            # Check for a full-page scan that only carries a minimal digital stamp/header/footer.
+            # 2a. Full-page raster background (e.g. filled scanned form / full-page image template):
+            #     fail-closed -> treat as MIXED so OCR inspects raster content & visual redaction is blocked.
+            is_full_raster_background = (
+                raster_count > 0
+                and (image_cov >= FULL_BACKGROUND_COVERAGE or max_img_cov >= FULL_BACKGROUND_SINGLE_COVERAGE)
+                and max_dim_px >= MIN_BACKGROUND_DIM_PX
+                and invisible_ratio < INVISIBLE_TEXT_OCR_RATIO
+            )
+            if is_full_raster_background:
+                return (
+                    PageClassification.MIXED,
+                    metrics,
+                    "La página combina texto digital con una imagen rasterizada de fondo completo; requiere OCR y revisión.",
+                )
+
+            # 2b. Full/dominant scan background with minimal digital stamp/header/footer
             is_scan_with_stamp = (
-                substantial_imgs > 0
-                and max_img_cov >= FULL_SCAN_MIXED_COVERAGE
+                raster_count > 0
+                and image_cov >= FULL_SCAN_MIXED_COVERAGE
                 and alnum_count <= MIXED_MAX_NATIVE_ALNUM
                 and word_count <= MIXED_MAX_NATIVE_WORDS
                 and invisible_ratio < INVISIBLE_TEXT_OCR_RATIO
@@ -279,22 +361,23 @@ class PageAnalyzer:
                     metrics,
                     "La página combina un escaneo de página completa con texto digital mínimo (encabezado/pie); requiere OCR.",
                 )
+
             return (
                 PageClassification.DIGITAL,
                 metrics,
                 "La página contiene texto digital extraíble; no requiere OCR.",
             )
 
-        # 3. No usable text (or garbled font encoding) + substantial raster image -> SCANNED.
-        if substantial_imgs > 0 and (alnum_count == 0 or has_garbled_text or printable_ratio < MIN_PRINTABLE_RATIO):
+        # 3. No usable text (or garbled font encoding) + ANY meaningful raster image (including tiled strips or cropped scans) -> SCANNED.
+        if has_meaningful_raster and (alnum_count == 0 or has_garbled_text or printable_ratio < MIN_PRINTABLE_RATIO):
             reason = (
                 "La página contiene texto codificado ilegible sobre imagen escaneada; requiere OCR."
                 if has_garbled_text
-                else "La página contiene imagen escaneada sin capa de texto recuperable; requiere OCR."
+                else "La página contiene contenido visual rasterizado sin capa de texto recuperable; requiere OCR."
             )
             return PageClassification.SCANNED, metrics, reason
 
-        # 4. No usable text and no substantial raster image -> EMPTY.
+        # 4. No usable text and no meaningful raster image -> EMPTY.
         return (
             PageClassification.EMPTY,
             metrics,
@@ -306,14 +389,13 @@ class PageAnalyzer:
         gray_samples: bytes,
         width: int,
         height: int,
-        sample_stride: int = 8,
+        sample_stride: int = 4,
     ) -> Tuple[bool, float]:
         """
-        Fast check on grayscale pixmap bytes (1 byte per pixel, 0=black..255=white)
-        to distinguish an empty/blank white scan from a page containing ink/noise.
+        Conservative check on grayscale pixmap bytes (0=black..255=white) to detect ONLY
+        genuinely uniform blank sheets without ever misclassifying sparse printed scans as empty.
 
-        Returns (is_blank, ink_ratio) where ink_ratio is the fraction of sampled pixels
-        significantly darker than the page background.
+        Returns (is_blank, ink_ratio).
         """
         total = width * height
         if total <= 0 or not gray_samples:
@@ -326,8 +408,19 @@ class PageAnalyzer:
         if n == 0:
             return True, 0.0
 
-        # Estimate background brightness from sampled max/bright pixels; count pixels darker than 230.
-        dark_count = sum(1 for px in sampled if px < 230)
+        min_px = 255
+        max_px = 0
+        dark_count = 0
+        for px in sampled:
+            if px < min_px:
+                min_px = px
+            if px > max_px:
+                max_px = px
+            if px < 230:
+                dark_count += 1
+
         ink_ratio = dark_count / float(n)
-        # Fewer than 0.05% dark pixels indicates an effectively blank sheet.
-        return ink_ratio < 0.0005, ink_ratio
+        contrast_range = max_px - min_px
+        # Only treat as blank if effectively zero dark pixels AND near-zero contrast across the sheet.
+        is_blank = ink_ratio < 0.0001 and contrast_range < 25
+        return is_blank, ink_ratio

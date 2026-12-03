@@ -45,6 +45,7 @@ from anondoc.infrastructure.ocr.coordinates import (
     bbox_overlap_ratio,
     compute_safe_render_dpi,
     image_bbox_to_pdf_bbox,
+    unrotate_image_bbox,
 )
 from anondoc.infrastructure.ocr.factory import build_ocr_provider, clear_provider_cache
 from anondoc.infrastructure.ocr.paddle_provider import PaddleOCRProvider
@@ -333,7 +334,8 @@ def test_scanned_pdf_ocr_extracts_names_ids_phones_and_coordinates(tmp_path):
 
     assert stub.calls == [1]
     assert extracted["ocr_summary"]["ocr_processed_pages"] == [1]
-    assert extracted["ocr_summary"]["visual_redaction_blocked"] is True
+    assert extracted["ocr_summary"]["requires_visual_redaction"] is True
+    assert extracted["ocr_summary"]["visual_redaction_blocked"] is False
     assert len(extracted["blocks"]) == 1
     assert extracted["blocks"][0]["metadata"]["content_origin"] == ContentOrigin.OCR.value
 
@@ -384,7 +386,8 @@ def test_mixed_pdf_routes_each_page_intelligently(tmp_path):
     assert summary["empty_pages"] == [3]
     assert summary["existing_ocr_pages"] == [4]
     assert summary["is_mixed_document"] is True
-    assert summary["visual_redaction_blocked"] is True
+    assert summary["requires_visual_redaction"] is True
+    assert summary["visual_redaction_blocked"] is False
 
     # Blocks emitted for pages 1, 2, 4 (none for empty page 3)
     block_pages = [b["page_or_section"] for b in extracted["blocks"]]
@@ -700,7 +703,7 @@ def test_tesseract_tsv_parser_and_paddle_provider_extensibility():
 # =====================================================================
 # 11 & 12. Temp file cleanup, fail-closed security guard & API compatibility
 # =====================================================================
-def test_scanned_pdf_blocks_anonymization_fail_closed_and_keeps_temp_clean(client, caplog):
+def test_scanned_pdf_blocks_or_visually_redacts_and_keeps_temp_clean(client, caplog):
     caplog.set_level(logging.DEBUG)
     scanned_bytes = _make_scanned_pdf([[
         f"Titular {FAKE_NAME}",
@@ -715,7 +718,7 @@ def test_scanned_pdf_blocks_anonymization_fail_closed_and_keeps_temp_clean(clien
     assert analyze_res.status_code == 200, analyze_res.text
     body = analyze_res.json()
 
-    assert body["visual_redaction_blocked"] is True
+    assert body["requires_visual_redaction"] is True
     assert body["ocr_summary"] is not None
     assert body["ocr_summary"]["scanned_or_visual_pages"] == [1]
 
@@ -723,11 +726,14 @@ def test_scanned_pdf_blocks_anonymization_fail_closed_and_keeps_temp_clean(clien
     files_after_analyze = sorted(p.name for p in job_dir.iterdir())
     assert files_after_analyze == ["original.pdf"]
 
-    # Anonymization MUST be refused fail-closed (HTTP 422 visual_redaction_unsupported)
     anon_res = client.post(f"/api/v1/documents/{job_id}/anonymize", headers=h, json={"strategy": "REDACTION"})
-    assert anon_res.status_code == 422
-    assert anon_res.json()["code"] == "visual_redaction_unsupported"
-    assert client.get(f"/api/v1/documents/{job_id}/download", headers=h).status_code == 404
+    if HAS_TESSERACT and not body["visual_redaction_blocked"]:
+        assert anon_res.status_code == 200, anon_res.text
+        assert anon_res.json()["visual_redaction_applied"] is True
+    else:
+        assert anon_res.status_code == 422
+        assert anon_res.json()["code"] == "visual_redaction_unsupported"
+        assert client.get(f"/api/v1/documents/{job_id}/download", headers=h).status_code == 404
 
     # Cleanup removes everything
     assert client.delete(f"/api/v1/documents/{job_id}", headers=h).status_code == 204
@@ -738,8 +744,8 @@ def test_scanned_pdf_blocks_anonymization_fail_closed_and_keeps_temp_clean(clien
         assert secret not in caplog.text
 
 
-def test_pdf_engine_anonymize_defense_in_depth_refuses_scanned_pdf(tmp_path):
-    """Even calling PDFEngine.anonymize directly on a scanned PDF must refuse to pass verification."""
+def test_pdf_engine_anonymize_defense_in_depth_refuses_scanned_pdf_without_coords(tmp_path):
+    """Calling PDFEngine.anonymize on a scanned PDF with missing coordinates must refuse fail-closed."""
     in_pdf = tmp_path / "scan.pdf"
     out_pdf = tmp_path / "scan_out.pdf"
     in_pdf.write_bytes(_make_scanned_pdf([[f"Cédula {FAKE_ID}"]]))
@@ -749,6 +755,7 @@ def test_pdf_engine_anonymize_defense_in_depth_refuses_scanned_pdf(tmp_path):
         original_text=FAKE_ID,
         selected=True,
         content_origin=ContentOrigin.OCR.value,
+        bounding_boxes=[],  # missing coords -> must fail closed!
     )
     passed, warnings = PDFEngine().anonymize(
         input_path=str(in_pdf),
@@ -758,7 +765,7 @@ def test_pdf_engine_anonymize_defense_in_depth_refuses_scanned_pdf(tmp_path):
         pseudonym_map={},
     )
     assert passed is False
-    assert any("escaneadas" in w.lower() or "visual" in w.lower() for w in warnings)
+    assert len(warnings) >= 1
     assert not out_pdf.exists()
 
 
@@ -798,9 +805,10 @@ def test_real_tesseract_e2e_scanned_spanish_pdf(client):
     assert res.status_code == 200, res.text
     body = res.json()
 
-    assert body["visual_redaction_blocked"] is True
+    assert body["requires_visual_redaction"] is True
+    assert body["visual_redaction_blocked"] is False
     assert body["ocr_summary"]["engine"] == "tesseract"
-    assert 1 in (body["ocr_summary"]["ocr_processed_pages"] + body["ocr_summary"]["ocr_low_confidence_pages"])
+    assert 1 in body["ocr_summary"]["ocr_processed_pages"]
 
     ents = body["entities"]
     cats = {e["category"] for e in ents}
@@ -816,10 +824,12 @@ def test_real_tesseract_e2e_scanned_spanish_pdf(client):
         assert len(ent["bounding_boxes"]) >= 1
         assert ent["bounding_boxes"][0]["coord_space"] == "pdf_points"
 
-    # Anonymization remains fail-closed
+    # Phase 2: clean scanned PDF now visually anonymizes irreversibly and passes verification!
     anon = client.post(f"/api/v1/documents/{job_id}/anonymize", headers=h, json={})
-    assert anon.status_code == 422
-    assert anon.json()["code"] == "visual_redaction_unsupported"
+    assert anon.status_code == 200, anon.text
+    anon_body = anon.json()
+    assert anon_body["visual_redaction_applied"] is True
+    assert anon_body["visually_redacted_pages"] == [1]
 
 
 @pytest.mark.skipif(not HAS_TESSERACT, reason="tesseract binary not installed in current host environment")
@@ -836,10 +846,382 @@ def test_real_tesseract_mixed_pdf_end_to_end(client):
     assert summary["empty_pages"] == [3]
     assert summary["existing_ocr_pages"] == [4]
     assert summary["is_mixed_document"] is True
-    assert body["visual_redaction_blocked"] is True
+    assert body["requires_visual_redaction"] is True
 
     # Page 2 scanned PII recovered via real Tesseract
     p2_ents = [e for e in body["entities"] if e["page_or_section"] == "2"]
     assert any(e["category"] == "ECUADOR_CEDULA" and e["original_text"] == FAKE_ID for e in p2_ents)
     assert any(e["category"] == "PHONE" for e in p2_ents)
     assert any(e["category"] == "PERSON" for e in p2_ents)
+
+
+# =====================================================================
+# Audit Remediation Regression Tests (Priorities 1-5)
+# =====================================================================
+def _make_tiled_scan_pdf(horizontal: bool = True, n_strips: int = 75) -> bytes:
+    """Reproduces BYPASS_TEST_1_TILED_SCAN: full-page scan split into thin strips."""
+    src = pymupdf.open()
+    sp = src.new_page(width=595, height=842)
+    sp.insert_text((60, 140), f"Comparece {FAKE_NAME} cedula {FAKE_ID}", fontsize=16)
+    pix = sp.get_pixmap(matrix=pymupdf.Matrix(200 / 72.0, 200 / 72.0), colorspace=pymupdf.csGRAY, alpha=False)
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    src.close()
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    if horizontal:
+        strip_h_px = arr.shape[0] // n_strips
+        strip_h_pt = 842.0 / n_strips
+        for i in range(n_strips):
+            sub = np.ascontiguousarray(arr[i * strip_h_px : (i + 1) * strip_h_px, :])
+            spix = pymupdf.Pixmap(pymupdf.csGRAY, sub.shape[1], sub.shape[0], sub.tobytes(), False)
+            page.insert_image(pymupdf.Rect(0, i * strip_h_pt, 595, (i + 1) * strip_h_pt), stream=spix.tobytes("png"))
+    else:
+        strip_w_px = arr.shape[1] // n_strips
+        strip_w_pt = 595.0 / n_strips
+        for i in range(n_strips):
+            sub = np.ascontiguousarray(arr[:, i * strip_w_px : (i + 1) * strip_w_px])
+            spix = pymupdf.Pixmap(pymupdf.csGRAY, sub.shape[1], sub.shape[0], sub.tobytes(), False)
+            page.insert_image(pymupdf.Rect(i * strip_w_pt, 0, (i + 1) * strip_w_pt, 842), stream=spix.tobytes("png"))
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def _make_small_cropped_scan_pdf() -> bytes:
+    """Reproduces BYPASS_TEST_3_CROPPED_SCAN: small cropped scan (<5% page area) on textless page."""
+    src = pymupdf.open()
+    sp = src.new_page(width=595, height=842)
+    sp.insert_text((60, 120), f"Cedula {FAKE_ID}", fontsize=16)
+    pix = sp.get_pixmap(matrix=pymupdf.Matrix(200 / 72.0, 200 / 72.0), colorspace=pymupdf.csGRAY, alpha=False)
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+    src.close()
+
+    crop_arr = np.ascontiguousarray(arr[260:420, 140:860])
+    cpix = pymupdf.Pixmap(pymupdf.csGRAY, crop_arr.shape[1], crop_arr.shape[0], crop_arr.tobytes(), False)
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    # 200x80 pts out of 595x842 = 3.2% of page area
+    page.insert_image(pymupdf.Rect(50, 50, 250, 130), stream=cpix.tobytes("png"))
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+@pytest.mark.parametrize("horizontal", [True, False])
+def test_regression_bypass_1_tiled_scan_is_detected_and_blocked(client, tmp_path, horizontal):
+    """BYPASS_TEST_1_TILED_SCAN (horizontal & vertical strips) must trigger OCR and never pass unredacted."""
+    data = _make_tiled_scan_pdf(horizontal=horizontal, n_strips=75)
+    p = tmp_path / "tiled.pdf"
+    p.write_bytes(data)
+
+    stub = StubOCRProvider({1: {"confidence": 0.90, "lines": [{"text": f"Cedula {FAKE_ID}"}]}})
+    extracted = PDFEngine(ocr_provider=stub).extract_document(str(p))
+    assert stub.calls == [1]
+    assert extracted["ocr_summary"]["requires_visual_redaction"] is True
+    assert extracted["ocr_summary"]["pages"][0]["classification"] == PageClassification.SCANNED.value
+
+    # Direct PDFEngine.anonymize() without valid OCR coords must refuse fail-closed
+    bad_ent = PIIEntity(category=EntityCategory.ECUADOR_CEDULA, original_text=FAKE_ID, selected=True, content_origin="ocr")
+    ok, _ = PDFEngine().anonymize(str(p), str(tmp_path / "out.pdf"), [bad_ent], AnonymizationStrategy.REDACTION, {})
+    assert ok is False
+
+    # Full API: either visually redacts irreversibly (when OCR available) or blocks 422 (when OCR unavailable)
+    job_id, h = upload_ok(client, "tiled.pdf", data)
+    an = client.post(f"/api/v1/documents/{job_id}/analyze", headers=h).json()
+    assert an["requires_visual_redaction"] is True
+    anon = client.post(f"/api/v1/documents/{job_id}/anonymize", headers=h, json={})
+    if HAS_TESSERACT and not an["visual_redaction_blocked"]:
+        assert anon.status_code == 200 and anon.json()["visual_redaction_applied"] is True
+    else:
+        assert anon.status_code == 422 and anon.json()["code"] == "visual_redaction_unsupported"
+
+
+def test_regression_bypass_3_small_cropped_scan_is_detected_and_blocked(client, tmp_path):
+    """BYPASS_TEST_3_CROPPED_SCAN (<5% page area) must trigger OCR and never pass unredacted."""
+    data = _make_small_cropped_scan_pdf()
+    p = tmp_path / "cropped.pdf"
+    p.write_bytes(data)
+
+    stub = StubOCRProvider({1: {"confidence": 0.90, "lines": [{"text": f"Cedula {FAKE_ID}"}]}})
+    extracted = PDFEngine(ocr_provider=stub).extract_document(str(p))
+    assert stub.calls == [1]
+    assert extracted["ocr_summary"]["requires_visual_redaction"] is True
+    assert extracted["ocr_summary"]["pages"][0]["classification"] == PageClassification.SCANNED.value
+
+    bad_ent = PIIEntity(category=EntityCategory.ECUADOR_CEDULA, original_text=FAKE_ID, selected=True, content_origin="ocr")
+    ok, _ = PDFEngine().anonymize(str(p), str(tmp_path / "out.pdf"), [bad_ent], AnonymizationStrategy.REDACTION, {})
+    assert ok is False
+
+    job_id, h = upload_ok(client, "cropped.pdf", data)
+    an = client.post(f"/api/v1/documents/{job_id}/analyze", headers=h).json()
+    assert an["requires_visual_redaction"] is True
+    anon = client.post(f"/api/v1/documents/{job_id}/anonymize", headers=h, json={})
+    if HAS_TESSERACT and not an["visual_redaction_blocked"]:
+        assert anon.status_code == 200 and anon.json()["visual_redaction_applied"] is True
+    else:
+        assert anon.status_code == 422 and anon.json()["code"] == "visual_redaction_unsupported"
+
+
+def test_full_background_image_with_digital_text_is_mixed_and_blocked(client, tmp_path):
+    """A page with a 100% raster background AND >60 chars of digital text must be MIXED and visually redacted or blocked."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=842, height=595)
+    bg_png = _render_text_as_png(["Certificado institucional fondo rasterizado"], width=842, height=595, dpi=150)
+    page.insert_image(page.rect, stream=bg_png)
+    page.insert_text(
+        (80, 220),
+        f"Texto digital superpuesto sobre fondo completo con titular {FAKE_NAME} y correo {FAKE_EMAIL} "
+        "emitido para validacion documental institucional.",
+        fontsize=12,
+    )
+    data = doc.tobytes()
+    doc.close()
+
+    p = tmp_path / "bg_full.pdf"
+    p.write_bytes(data)
+    stub = StubOCRProvider({1: {"confidence": 0.88, "lines": [{"text": f"Cedula {FAKE_ID}"}]}})
+    extracted = PDFEngine(ocr_provider=stub).extract_document(str(p))
+    assert extracted["ocr_summary"]["pages"][0]["classification"] == PageClassification.MIXED.value
+    assert extracted["ocr_summary"]["requires_visual_redaction"] is True
+
+    job_id, h = upload_ok(client, "bg_full.pdf", data)
+    an = client.post(f"/api/v1/documents/{job_id}/analyze", headers=h).json()
+    assert an["requires_visual_redaction"] is True
+    anon = client.post(f"/api/v1/documents/{job_id}/anonymize", headers=h, json={})
+    if HAS_TESSERACT and not an["visual_redaction_blocked"]:
+        assert anon.status_code == 200 and anon.json()["visual_redaction_applied"] is True
+    else:
+        assert anon.status_code == 422
+
+
+def test_overlapping_images_and_sparse_printed_scan_never_misclassified_empty(tmp_path):
+    """Overlapping images compute exact union <= 1.0, and a single small line on white scan is NOT blank."""
+    # Overlapping images on textless page
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=595, height=842)
+    png_a = _render_text_as_png([f"Cedula {FAKE_ID}"], dpi=150)
+    p1.insert_image(pymupdf.Rect(0, 0, 595, 600), stream=png_a)
+    p1.insert_image(pymupdf.Rect(0, 200, 595, 842), stream=png_a)
+
+    # Sparse printed scan: single 9pt line on white A4
+    src = pymupdf.open()
+    sp = src.new_page(width=595, height=842)
+    sp.insert_text((70, 120), f"CI {FAKE_ID}", fontsize=9)
+    sparse_png = sp.get_pixmap(matrix=pymupdf.Matrix(200 / 72.0, 200 / 72.0), colorspace=pymupdf.csGRAY, alpha=False).tobytes("png")
+    src.close()
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_image(p2.rect, stream=sparse_png)
+
+    # Real blank white scan
+    p3 = doc.new_page(width=595, height=842)
+    p3.insert_image(p3.rect, stream=_make_blank_white_png())
+
+    pdf_path = tmp_path / "overlap_sparse_blank.pdf"
+    doc.save(str(pdf_path))
+    doc.close()
+
+    stub = StubOCRProvider({
+        1: {"confidence": 0.90, "lines": [{"text": f"Cedula {FAKE_ID}"}]},
+        2: {"confidence": 0.89, "lines": [{"text": f"CI {FAKE_ID}"}]},
+    })
+    extracted = PDFEngine(ocr_provider=stub).extract_document(str(pdf_path))
+    assert stub.calls == [1, 2]  # Page 1 & sparse Page 2 OCR'd; blank Page 3 skipped
+    assert extracted["ocr_summary"]["empty_pages"] == [3]
+    assert extracted["ocr_summary"]["ocr_processed_pages"] == [1, 2]
+    assert extracted["ocr_summary"]["requires_visual_redaction"] is True
+
+
+def test_ocr_disabled_and_existing_ocr_layer_behavior(client, monkeypatch):
+    from anondoc.config import AppConfig
+
+    # 1. OCR disabled on scanned PDF MUST remain blocked (cannot verify without OCR!)
+    monkeypatch.setattr(AppConfig, "ENABLE_OCR", False)
+    job1, h1 = upload_ok(client, "scan_disabled.pdf", _make_scanned_pdf([[f"Cedula {FAKE_ID}"]]))
+    an1 = client.post(f"/api/v1/documents/{job1}/analyze", headers=h1).json()
+    assert an1["visual_redaction_blocked"] is True
+    assert an1["status"] == "REVIEW_REQUIRED"
+    assert an1["ocr_summary"]["ocr_required_unavailable_pages"] == [1]
+    res1 = client.post(f"/api/v1/documents/{job1}/anonymize", headers=h1, json={})
+    assert res1.status_code == 422 and res1.json()["code"] == "visual_redaction_unsupported"
+
+    # 2. Pre-existing OCR layer on scanned PDF: detected as existing_ocr & requires visual redaction
+    monkeypatch.setattr(AppConfig, "ENABLE_OCR", True)
+    doc = pymupdf.open()
+    p = doc.new_page(width=595, height=842)
+    p.insert_image(p.rect, stream=_render_text_as_png([f"Cedula {FAKE_ID}"]))
+    p.insert_text((60, 100), f"Capa OCR previa con cedula {FAKE_ID} y correo {FAKE_EMAIL}", fontsize=12, render_mode=3)
+    data2 = doc.tobytes()
+    doc.close()
+
+    job2, h2 = upload_ok(client, "existing_ocr.pdf", data2)
+    an2 = client.post(f"/api/v1/documents/{job2}/analyze", headers=h2).json()
+    assert an2["requires_visual_redaction"] is True
+    assert an2["ocr_summary"]["existing_ocr_pages"] == [1]
+    res2 = client.post(f"/api/v1/documents/{job2}/anonymize", headers=h2, json={})
+    if HAS_TESSERACT:
+        assert res2.status_code == 200 and res2.json()["visual_redaction_applied"] is True
+    else:
+        assert res2.status_code == 422
+
+
+def test_mixed_pdf_preserves_unanalyzed_image_warning_on_digital_pages(client):
+    """Priority 4: digital page with embedded photo must retain unanalyzed-image warning even when other pages use OCR."""
+    doc = pymupdf.open()
+    # Page 1: Digital text + small embedded photo (10% area -> stays DIGITAL)
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text(
+        (50, 80),
+        f"Informe digital completo elaborado por {FAKE_NAME} con correo {FAKE_EMAIL} y referencia administrativa "
+        "que contiene suficiente texto digital para mantenerse como pagina digital con foto incrustada.",
+        fontsize=11,
+    )
+    small_photo = _make_noisy_unreadable_png(width=200, height=200, seed=9)
+    p1.insert_image(pymupdf.Rect(50, 200, 180, 330), stream=small_photo)
+
+    # Page 2: Pure scanned page
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_image(p2.rect, stream=_render_text_as_png([f"Cedula {FAKE_ID}"]))
+
+    data = doc.tobytes()
+    doc.close()
+
+    job_id, h = upload_ok(client, "mixto_con_foto.pdf", data)
+    an = client.post(f"/api/v1/documents/{job_id}/analyze", headers=h).json()
+    summary = an["ocr_summary"]
+    assert summary["digital_pages"] == [1]
+    assert summary["digital_pages_with_images"] == [1]
+    assert summary["pages"][0]["has_unanalyzed_images"] is True
+    assert any("imágenes incrustadas" in lim and "no se analiza" in lim for lim in an["limitations"])
+
+
+def test_inspector_differentiated_image_pixel_limits_and_shared_xref_dedup(tmp_path, monkeypatch):
+    """Priority 1: enforces per-image, per-page and per-doc limits while deduplicating shared XObjects."""
+    from anondoc.config import AppConfig
+    from anondoc.infrastructure.security.inspector import DocumentRejected, inspect_pdf
+
+    # Create a 300x300 = 90,000 px PNG
+    pix = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 300, 300), False)
+    pix.clear_with(200)
+    png_90k = pix.tobytes("png")
+
+    # 1. Per-image bomb rejected when exceeding MAX_IMAGE_PIXELS_PER_IMAGE
+    p_bomb = tmp_path / "bomb.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_image(page.rect, stream=png_90k)
+    doc.save(str(p_bomb))
+    doc.close()
+
+    monkeypatch.setattr(AppConfig, "MAX_IMAGE_PIXELS_PER_IMAGE", 50_000)
+    with pytest.raises(DocumentRejected) as exc:
+        inspect_pdf(str(p_bomb))
+    assert exc.value.code == "pdf_images_too_large"
+
+    # 2. Per-page limit enforced across distinct images on one page
+    monkeypatch.setattr(AppConfig, "MAX_IMAGE_PIXELS_PER_IMAGE", 100_000)
+    monkeypatch.setattr(AppConfig, "MAX_IMAGE_PIXELS_PER_PAGE", 150_000)
+    p_page = tmp_path / "two_imgs.pdf"
+    doc2 = pymupdf.open()
+    pg = doc2.new_page()
+    pg.insert_image(pymupdf.Rect(0, 0, 200, 200), stream=png_90k)
+    pix2 = pymupdf.Pixmap(pymupdf.csGRAY, pymupdf.IRect(0, 0, 300, 300), False)
+    pix2.clear_with(180)
+    pg.insert_image(pymupdf.Rect(210, 0, 410, 200), stream=pix2.tobytes("png"))
+    doc2.save(str(p_page))
+    doc2.close()
+    with pytest.raises(DocumentRejected) as exc2:
+        inspect_pdf(str(p_page))
+    assert exc2.value.code == "pdf_images_too_large"
+
+    # 3. Shared XObject reused across 5 pages is counted ONCE in document pixel total
+    monkeypatch.setattr(AppConfig, "MAX_IMAGE_PIXELS_PER_PAGE", 200_000)
+    monkeypatch.setattr(AppConfig, "MAX_IMAGE_PIXELS", 120_000)  # < 5*90k, > 1*90k
+    p_shared = tmp_path / "shared_xref.pdf"
+    doc3 = pymupdf.open()
+    pg0 = doc3.new_page()
+    xref = pg0.insert_image(pymupdf.Rect(10, 10, 100, 100), stream=png_90k)
+    for _ in range(4):
+        pgi = doc3.new_page()
+        pgi.insert_image(pymupdf.Rect(10, 10, 100, 100), xref=xref)
+    doc3.save(str(p_shared))
+    doc3.close()
+    info = inspect_pdf(str(p_shared))
+    assert info["pages"] == 5
+
+
+def test_batched_worker_extraction_and_compact_json_output(client, monkeypatch):
+    """Priority 3: multi-page PDFs split cleanly across worker batches and produce compact regions."""
+    from anondoc.config import AppConfig
+
+    monkeypatch.setattr(AppConfig, "OCR_BATCH_PAGES", 2)
+    data = make_pdf(f"Titular {FAKE_NAME} cedula {FAKE_ID}", pages=5)
+    job_id, h = upload_ok(client, "five_pages.pdf", data)
+    an = client.post(f"/api/v1/documents/{job_id}/analyze", headers=h)
+    assert an.status_code == 200, an.text
+    body = an.json()
+    assert body["ocr_summary"]["total_pages"] == 5
+    assert body["ocr_summary"]["digital_pages"] == [1, 2, 3, 4, 5]
+    assert body["total_entities"] >= 5
+
+    # Compact region serialization omits image_bbox/text while preserving pdf_bbox
+    from anondoc.domain.entities import ExtractedRegion
+    reg = ExtractedRegion(
+        text=FAKE_ID,
+        page_number=1,
+        origin=ContentOrigin.OCR,
+        pdf_bbox=BoundingBox(10, 20, 90, 35, "pdf_points"),
+        image_bbox=BoundingBox(30, 60, 270, 105, "image_pixels"),
+        confidence=0.92,
+        char_start=0,
+        char_end=10,
+        line_index=0,
+    )
+    compact = reg.to_dict(compact=True)
+    assert "image_bbox" not in compact and "text" not in compact
+    assert compact["pdf_bbox"]["coord_space"] == "pdf_points"
+
+
+def test_unrotate_image_bbox_all_angles():
+    """Priority 5: inverse coordinate mapping for 90/180/270-degree OSD rotations."""
+    w, h = 1000, 2000
+    # Original box (100, 200, 300, 250) rotated 90 CW -> x' in [h-250, h-200]=[1750,1800], y' in [100,300]
+    assert unrotate_image_bbox(1750, 100, 1800, 300, 90, w, h) == (100, 200, 300, 250)
+    # Rotated 180 -> x' in [700, 900], y' in [1750, 1800]
+    assert unrotate_image_bbox(700, 1750, 900, 1800, 180, w, h) == (100, 200, 300, 250)
+    # Rotated 270 CW (90 CCW) -> x' in [200, 250], y' in [w-300, w-100]=[700, 900]
+    assert unrotate_image_bbox(200, 700, 250, 900, 270, w, h) == (100, 200, 300, 250)
+
+
+@pytest.mark.skipif(not HAS_TESSERACT, reason="tesseract binary not installed in current host environment")
+def test_real_tesseract_osd_recovers_sideways_270_scan(tmp_path):
+    """Priority 5: real Tesseract OSD recovers text & exact pdf_points bbox on a sideways 270-degree scan."""
+    src = pymupdf.open()
+    sp = src.new_page(width=842, height=595)
+    sp.insert_text((90, 140), "CONTRATO DE SERVICIOS PROFESIONALES", fontsize=16)
+    sp.insert_text((90, 180), f"Comparece {FAKE_NAME}", fontsize=16)
+    sp.insert_text((90, 220), f"Cedula de identidad: {FAKE_ID}", fontsize=16)
+    sp.insert_text((90, 260), f"Telefono de contacto: {FAKE_PHONE}", fontsize=16)
+    png = sp.get_pixmap(matrix=pymupdf.Matrix(200 / 72.0, 200 / 72.0), colorspace=pymupdf.csGRAY, alpha=False).tobytes("png")
+    src.close()
+
+    doc = pymupdf.open()
+    p = doc.new_page(width=595, height=842)
+    p.set_rotation(270)
+    p.insert_image(p.rect, stream=png, rotate=0)
+    pdf_path = tmp_path / "rot270_scan.pdf"
+    doc.save(str(pdf_path))
+    doc.close()
+
+    extracted = PDFEngine().extract_document(str(pdf_path))
+    ents = enrich_entities_with_ocr_metadata(
+        HybridPIIDetector().detect_entities(extracted["blocks"]),
+        extracted["blocks"],
+    )
+    ced = next((e for e in ents if e.category == EntityCategory.ECUADOR_CEDULA and e.original_text == FAKE_ID), None)
+    assert ced is not None, f"OSD should recover cédula on 270-degree sideways scan; blocks={extracted['blocks']}"
+    assert len(ced.bounding_boxes) >= 1
+    b = ced.bounding_boxes[0]
+    assert b["coord_space"] == "pdf_points"
+    assert 0.0 <= b["x0"] < b["x1"] <= 842.0
+    assert 0.0 <= b["y0"] < b["y1"] <= 595.0

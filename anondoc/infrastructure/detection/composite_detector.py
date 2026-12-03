@@ -85,7 +85,7 @@ class CompositePIIDetector(IPIIDetector):
         try:
             sem_entities = self.semantic_detector.detect_entities(text_blocks)
         except Exception as exc:
-            security_log.warning("event=semantic_inference_failed error=%s", str(exc))
+            security_log.warning("event=semantic_inference_failed error=%s", type(exc).__name__)
             self._mark(True, "busy" if isinstance(exc, GLiNERBusyError) else "failed")
             return det_entities
 

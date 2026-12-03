@@ -4,6 +4,11 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AnonDoc - Privacidad y Anonimización Documental</title>
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/favicon/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon/favicon-16x16.png">
+  <link rel="icon" type="image/x-icon" href="/static/favicon/favicon.ico">
+  <link rel="manifest" href="/static/favicon/site.webmanifest">
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -21,7 +26,7 @@
       <div class="header-actions">
         <span class="privacy-badge">
           <span class="pulse-dot"></span>
-          Procesamiento 100% Local y Epímero
+          Procesamiento 100% Local y Efímero
         </span>
       </div>
     </div>
@@ -79,7 +84,7 @@
       <div class="alert alert-warning limits-notice" role="note">
         <strong>Limitaciones del sistema</strong>
         <ul>
-          <li>Los PDF escaneados se analizan con OCR local para detectar y revisar datos personales, pero la anonimización visual sobre imágenes aún no está disponible (su exportación se bloquea por seguridad).</li>
+          <li>Los PDF escaneados y mixtos se analizan con OCR local y se anonimizan visualmente en píxeles con reconstrucción limpia y verificación OCR posterior; si hay páginas de baja confianza, ilegibles o imágenes no analizadas, la anonimización se bloquea por seguridad (revisión requerida).</li>
           <li>Un análisis parcial no equivale a una anonimización completa.</li>
           <li>La detección automática puede producir falsos positivos y falsos negativos.</li>
           <li>Revise siempre los resultados antes de utilizar o distribuir el documento.</li>
@@ -128,8 +133,12 @@
         <button id="btnReanalyze" type="button" class="btn btn-outline btn-sm">Reintentar análisis</button>
       </div>
       <div id="visualRedactionBanner" class="alert alert-danger" role="alert" hidden>
-        <strong>Anonimización visual no disponible para documentos escaneados</strong>
+        <strong id="visualRedactionTitle">Revisión requerida: anonimización bloqueada por seguridad</strong>
         <p id="visualRedactionMessage"></p>
+      </div>
+      <div id="visualReadyBanner" class="alert alert-info" role="note" hidden>
+        <strong>Anonimización visual irreversible preparada</strong>
+        <p id="visualReadyMessage"></p>
       </div>
       <div id="ocrSummaryPanel" class="ocr-summary-panel" aria-label="Estado de extracción y OCR por página" hidden>
         <div class="ocr-summary-header">
@@ -232,7 +241,7 @@
           <!-- Tarjeta para Añadir Manualmente -->
           <div class="control-card">
             <h3>Añadir Detección Manual</h3>
-            <p class="card-hint">¿El motor no detectó algún dato sensible? Agrégalo manualmente:</p>
+            <p id="manualCardHint" class="card-hint">¿El motor no detectó algún dato sensible? Agrégalo manualmente:</p>
             <div class="input-group">
               <input type="text" id="manualText" placeholder="Texto exacto a anonimizar">
             </div>
@@ -269,11 +278,15 @@
             <strong id="resStrategy">REDACTION</strong>
           </div>
           <div class="audit-row">
+            <span>Modo de Redacción:</span>
+            <strong id="resMode">Redacción digital nativa</strong>
+          </div>
+          <div class="audit-row">
             <span>Entidades Anonimizadas:</span>
             <strong id="resCount">0</strong>
           </div>
           <div class="audit-row">
-            <span>Verificación de Contenido Residual:</span>
+            <span>Verificación Posterior Independiente:</span>
             <strong class="text-success" id="resVerification">Superada</strong>
           </div>
         </div>
