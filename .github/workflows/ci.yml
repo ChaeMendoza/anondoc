@@ -16,6 +16,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa
       - run: pip install -r requirements-dev.txt
       - run: ruff check anondoc tests
       - run: bandit -q -r anondoc

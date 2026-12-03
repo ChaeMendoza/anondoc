@@ -20,6 +20,10 @@ services:
       - ANONDOC_RATE_LIMIT=600
       - ANONDOC_UPLOAD_RATE_LIMIT=100
       - ANONDOC_TEMP_DIR=/tmp/anondoc
+      - ANONDOC_ENABLE_OCR=true
+      - ANONDOC_OCR_ENGINE=tesseract
+      - ANONDOC_OCR_LANG=spa
+      - ANONDOC_OCR_DPI=200
       - ANONDOC_ENABLE_GLINER=true
       - ANONDOC_GLINER_TIMEOUT=1500
       - HF_HOME=/cache/huggingface
