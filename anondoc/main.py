@@ -15,7 +15,12 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from anondoc.application.job_manager import JobLimitReached
-from anondoc.application.use_cases import JobBusy, JobStateError, VerificationFailed
+from anondoc.application.use_cases import (
+    JobBusy,
+    JobStateError,
+    VerificationFailed,
+    VisualRedactionUnsupported,
+)
 from anondoc.config import AppConfig
 from anondoc.infrastructure.sandbox.runner import ServerBusy, WorkerError
 from anondoc.infrastructure.security.inspector import DocumentRejected
@@ -114,6 +119,11 @@ async def _verification(_: Request, __: VerificationFailed):
         "La verificación posterior a la anonimización falló: el documento no se entrega. "
         "Revise las entidades seleccionadas o pruebe con otro documento.",
     )
+
+
+@app.exception_handler(VisualRedactionUnsupported)
+async def _visual_redaction_unsupported(_: Request, exc: VisualRedactionUnsupported):
+    return _error(422, "visual_redaction_unsupported", str(exc))
 
 
 @app.exception_handler(RequestValidationError)

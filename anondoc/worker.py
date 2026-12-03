@@ -9,16 +9,16 @@ document content.
 """
 import json
 import sys
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-from anondoc.domain.entities import AnonymizationStrategy, EntityCategory, PIIEntity
+from anondoc.domain.entities import AnonymizationStrategy, ContentOrigin, EntityCategory, PIIEntity
 from anondoc.infrastructure.security.inspector import DocumentRejected, inspect_document
 
 
-def _engine(fmt: str):
+def _engine(fmt: str, ocr_config: Optional[Dict[str, Any]] = None):
     if fmt == "pdf":
         from anondoc.infrastructure.engines.pdf_engine import PDFEngine
-        return PDFEngine()
+        return PDFEngine(ocr_config=ocr_config)
     from anondoc.infrastructure.engines.docx_engine import DOCXEngine
     return DOCXEngine()
 
@@ -30,6 +30,28 @@ def handle(req: Dict[str, Any]) -> Dict[str, Any]:
     if op == "inspect":
         return {"ok": True, **info}
     if op == "extract":
+        if fmt == "pdf":
+            engine = _engine(fmt, ocr_config=req.get("ocr"))
+            extracted = engine.extract_document(path)
+            base_limits = list(info.get("limitations", []))
+            ocr_summary = extracted.get("ocr_summary") or {}
+            # Replace the generic "images not analyzed" note when OCR analyzed scanned pages,
+            # preserving accurate OCR-specific limitations instead.
+            if ocr_summary.get("scanned_or_visual_pages"):
+                base_limits = [
+                    lim for lim in base_limits
+                    if "cuyo contenido no se analiza" not in lim
+                ]
+            for lim in extracted.get("limitations", []):
+                if lim not in base_limits:
+                    base_limits.append(lim)
+            return {
+                "ok": True,
+                "blocks": extracted["blocks"],
+                "ocr_summary": ocr_summary,
+                "limitations": base_limits,
+                "pages": info.get("pages"),
+            }
         return {"ok": True, "blocks": _engine(fmt).extract_text_and_blocks(path), **info}
     if op == "anonymize":
         entities = [
@@ -38,6 +60,7 @@ def handle(req: Dict[str, Any]) -> Dict[str, Any]:
                 category=EntityCategory(e["category"]),
                 original_text=e["original_text"],
                 selected=bool(e["selected"]),
+                content_origin=e.get("content_origin", ContentOrigin.NATIVE_TEXT.value),
             )
             for e in req["entities"]
         ]

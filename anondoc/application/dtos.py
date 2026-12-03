@@ -16,6 +16,41 @@ class PIIEntityDTO(BaseModel):
     replacement_value: Optional[str] = None
     is_manual: bool = False
     validation_details: Optional[str] = None
+    content_origin: str = "native_text"
+    ocr_confidence: Optional[float] = None
+    bounding_boxes: List[Dict[str, Any]] = Field(default_factory=list)
+    requires_manual_review: bool = False
+
+class PageOCRReportDTO(BaseModel):
+    page_number: int
+    classification: str
+    status: str
+    origin: Optional[str] = None
+    requires_ocr: bool = False
+    ocr_applied: bool = False
+    average_confidence: Optional[float] = None
+    needs_manual_review: bool = False
+    has_visual_content: bool = False
+    reason: Optional[str] = None
+
+class OCRDocumentSummaryDTO(BaseModel):
+    ocr_enabled: bool = True
+    engine: str = "tesseract"
+    language: str = "spa"
+    total_pages: int = 0
+    digital_pages: List[int] = Field(default_factory=list)
+    existing_ocr_pages: List[int] = Field(default_factory=list)
+    ocr_processed_pages: List[int] = Field(default_factory=list)
+    ocr_low_confidence_pages: List[int] = Field(default_factory=list)
+    ocr_required_unavailable_pages: List[int] = Field(default_factory=list)
+    ocr_error_pages: List[int] = Field(default_factory=list)
+    empty_pages: List[int] = Field(default_factory=list)
+    unreadable_pages: List[int] = Field(default_factory=list)
+    pages_requiring_manual_review: List[int] = Field(default_factory=list)
+    scanned_or_visual_pages: List[int] = Field(default_factory=list)
+    is_mixed_document: bool = False
+    visual_redaction_blocked: bool = False
+    pages: List[PageOCRReportDTO] = Field(default_factory=list)
 
 class DocumentUploadResponseDTO(BaseModel):
     job_id: str
@@ -38,6 +73,8 @@ class AnalysisResponseDTO(BaseModel):
     limitations: List[str] = Field(default_factory=list)
     analysis_partial: bool = False
     partial_reason: Optional[str] = None
+    ocr_summary: Optional[OCRDocumentSummaryDTO] = None
+    visual_redaction_blocked: bool = False
 
 class EntityUpdateItemDTO(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -74,3 +111,4 @@ class HealthResponseDTO(BaseModel):
     max_file_size_bytes: int = 0
     allowed_extensions: List[str] = Field(default_factory=list)
     semantic_engine_enabled: bool = False
+    ocr_enabled: bool = False

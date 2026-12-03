@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from anondoc.application.dtos import (
     AnalysisResponseDTO,
@@ -17,12 +17,14 @@ from anondoc.application.dtos import (
     AnonymizeResponseDTO,
     DocumentUploadResponseDTO,
     HealthResponseDTO,
+    OCRDocumentSummaryDTO,
     PIIEntityDTO,
     UpdateDetectionsRequestDTO,
 )
 from anondoc.application.job_manager import issue_credentials, job_manager
 from anondoc.config import AppConfig
 from anondoc.domain.entities import (
+    ContentOrigin,
     DetectionConfidence,
     DocumentFormat,
     DocumentJob,
@@ -54,6 +56,132 @@ class JobStateError(Exception):
 
 class VerificationFailed(Exception):
     """Post-anonymization verification failed; no document is delivered."""
+
+
+class VisualRedactionUnsupported(Exception):
+    """Phase 1 fail-closed guard: scanned/image PDF pages cannot yet be visually redacted."""
+
+
+def _merge_line_bboxes(matched_regions: List[Dict[str, Any]], page_number: Optional[int]) -> List[Dict[str, Any]]:
+    """Merges contiguous pdf_points bounding boxes on the same line into tight PDF rectangles."""
+    grouped: Dict[Optional[int], List[Dict[str, Any]]] = {}
+    order: List[Optional[int]] = []
+    for reg in matched_regions:
+        bbox = reg.get("pdf_bbox")
+        if not bbox or bbox.get("coord_space") != "pdf_points":
+            continue
+        lidx = reg.get("line_index")
+        if lidx not in grouped:
+            order.append(lidx)
+            grouped[lidx] = []
+        grouped[lidx].append(bbox)
+
+    merged: List[Dict[str, Any]] = []
+    for lidx in order:
+        boxes = grouped[lidx]
+        item = {
+            "x0": round(min(float(b["x0"]) for b in boxes), 2),
+            "y0": round(min(float(b["y0"]) for b in boxes), 2),
+            "x1": round(max(float(b["x1"]) for b in boxes), 2),
+            "y1": round(max(float(b["y1"]) for b in boxes), 2),
+            "coord_space": "pdf_points",
+        }
+        if page_number is not None:
+            item["page"] = page_number
+        merged.append(item)
+    return merged
+
+
+def enrich_entities_with_ocr_metadata(
+    entities: List[PIIEntity],
+    blocks: List[Dict[str, Any]],
+    confidence_threshold: float = 0.65,
+) -> List[PIIEntity]:
+    """
+    Attaches content origin ('native_text' or 'ocr'), PDF-space bounding boxes,
+    OCR confidence and manual-review flags to detected entities without modifying
+    HybridPIIDetector or GLiNER detection rules, and prevents duplicate entities.
+    """
+    blocks_by_page: Dict[str, Dict[str, Any]] = {}
+    for blk in blocks:
+        key = str(blk.get("page_or_section", "1"))
+        blocks_by_page[key] = blk
+
+    enriched: List[PIIEntity] = []
+    seen_keys = set()
+
+    for ent in entities:
+        dedup_key = (
+            ent.page_or_section,
+            ent.category.value,
+            re.sub(r"\s+", " ", ent.original_text).strip().lower(),
+            ent.start_char,
+            ent.end_char,
+        )
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+
+        blk = blocks_by_page.get(str(ent.page_or_section))
+        meta = (blk.get("metadata") or {}) if blk else {}
+        regions = meta.get("regions") or []
+        page_num = meta.get("page_number")
+
+        matched_regions = [
+            r for r in regions
+            if r.get("char_start", 0) < ent.end_char and r.get("char_end", 0) > ent.start_char
+        ]
+
+        if matched_regions:
+            has_ocr_region = any(r.get("origin") == ContentOrigin.OCR.value for r in matched_regions)
+            origin = ContentOrigin.OCR.value if has_ocr_region else ContentOrigin.NATIVE_TEXT.value
+            ent.bounding_boxes = _merge_line_bboxes(matched_regions, page_num)
+        else:
+            origin = str(meta.get("content_origin", ContentOrigin.NATIVE_TEXT.value))
+
+        ent.content_origin = origin
+
+        if origin == ContentOrigin.OCR.value:
+            ocr_confs = [
+                float(r["confidence"])
+                for r in matched_regions
+                if r.get("origin") == ContentOrigin.OCR.value and r.get("confidence") is not None
+            ]
+            if ocr_confs:
+                avg_ocr_conf: Optional[float] = sum(ocr_confs) / len(ocr_confs)
+            elif meta.get("ocr_average_confidence") is not None:
+                avg_ocr_conf = float(meta["ocr_average_confidence"])
+            else:
+                avg_ocr_conf = None
+
+            ent.ocr_confidence = round(avg_ocr_conf, 4) if avg_ocr_conf is not None else None
+            is_low_ocr = bool(
+                meta.get("ocr_low_confidence")
+                or (avg_ocr_conf is not None and avg_ocr_conf < confidence_threshold)
+            )
+            base_details = ent.validation_details or "Detección sobre texto OCR"
+
+            if is_low_ocr:
+                # Never present low-confidence OCR detections as verified high-confidence findings.
+                ent.confidence = DetectionConfidence.LOW
+                ent.requires_manual_review = True
+                pct = f" ({int(round(avg_ocr_conf * 100))}%)" if avg_ocr_conf is not None else ""
+                if "baja confianza" not in base_details.lower():
+                    ent.validation_details = f"{base_details} · OCR baja confianza{pct} (revisión manual requerida)"
+            elif avg_ocr_conf is not None:
+                pct = int(round(avg_ocr_conf * 100))
+                if avg_ocr_conf < 0.80:
+                    ent.requires_manual_review = True
+                if "ocr" not in base_details.lower():
+                    ent.validation_details = f"{base_details} · Origen OCR ({pct}%)"
+            else:
+                ent.requires_manual_review = True
+                if "ocr" not in base_details.lower():
+                    ent.validation_details = f"{base_details} · Origen capa OCR previa (revisión recomendada)"
+
+        enriched.append(ent)
+
+    return enriched
 
 
 def display_name(filename: str) -> str:
@@ -134,16 +262,33 @@ class DocumentUseCases:
         try:
             job.status = JobStatus.ANALYZING
             try:
+                extract_req = {
+                    "op": "extract",
+                    "fmt": job.format.value,
+                    "path": job.original_path,
+                    "size": job.file_size_bytes,
+                }
+                if job.format == DocumentFormat.PDF:
+                    extract_req["ocr"] = AppConfig.ocr_settings()
                 resp = run_worker(
-                    {"op": "extract", "fmt": job.format.value, "path": job.original_path, "size": job.file_size_bytes},
+                    extract_req,
                     cwd=str(self.storage.get_job_dir(job.job_id)),
                 )
             except WorkerError as exc:
                 job.status = JobStatus.UPLOADED
                 security_log.warning("event=analysis_failed job=%s code=%s", job.job_id, exc.code)
                 raise
-            entities = self.detector.detect_entities(resp["blocks"])
+            raw_entities = self.detector.detect_entities(resp["blocks"])
+            entities = enrich_entities_with_ocr_metadata(
+                raw_entities,
+                resp["blocks"],
+                confidence_threshold=AppConfig.OCR_CONFIDENCE_THRESHOLD,
+            )
             job.entities = entities[: AppConfig.MAX_ENTITIES_PER_JOB]
+            job.ocr_summary = resp.get("ocr_summary") if job.format == DocumentFormat.PDF else None
+            job.has_unredactable_scanned_pages = bool(
+                job.ocr_summary and job.ocr_summary.get("visual_redaction_blocked")
+            )
             base_limits = list(resp.get("limitations", job.limitations))
             job.analysis_partial = bool(getattr(self.detector, "last_analysis_was_partial", False))
             job.partial_reason = getattr(self.detector, "last_partial_reason", None) if job.analysis_partial else None
@@ -205,6 +350,15 @@ class DocumentUseCases:
     def anonymize_document(self, job: DocumentJob, request: AnonymizeRequestDTO) -> AnonymizeResponseDTO:
         if job.status != JobStatus.ANALYZED:
             raise JobStateError("El documento debe analizarse antes de anonimizarse.")
+        if job.has_unredactable_scanned_pages:
+            scanned = (job.ocr_summary or {}).get("scanned_or_visual_pages") or []
+            pages_desc = f" (páginas {', '.join(str(p) for p in scanned)})" if scanned else ""
+            security_log.warning("event=anonymize_blocked_scanned_pdf job=%s", job.job_id)
+            raise VisualRedactionUnsupported(
+                f"Este documento contiene páginas escaneadas o basadas en imágenes{pages_desc}. "
+                "La anonimización visual irreversible sobre imágenes aún no está disponible en esta fase; "
+                "por seguridad, AnonDoc impide generar un resultado que podría conservar datos personales visibles."
+            )
         if not job_manager.begin_operation(job):
             raise JobBusy()
         started = time.monotonic()
@@ -222,7 +376,13 @@ class DocumentUseCases:
                         "strategy": request.strategy.value,
                         "placeholder": request.custom_placeholder,
                         "entities": [
-                            {"id": e.id, "category": e.category.value, "original_text": e.original_text, "selected": e.selected}
+                            {
+                                "id": e.id,
+                                "category": e.category.value,
+                                "original_text": e.original_text,
+                                "selected": e.selected,
+                                "content_origin": e.content_origin,
+                            }
                             for e in job.entities
                         ],
                     },
@@ -307,6 +467,10 @@ class DocumentUseCases:
                     selected=e.selected,
                     is_manual=e.is_manual,
                     validation_details=e.validation_details,
+                    content_origin=e.content_origin,
+                    ocr_confidence=e.ocr_confidence,
+                    bounding_boxes=e.bounding_boxes,
+                    requires_manual_review=e.requires_manual_review,
                 )
                 for e in job.entities
             ],
@@ -314,6 +478,8 @@ class DocumentUseCases:
             limitations=job.limitations,
             analysis_partial=job.analysis_partial,
             partial_reason=job.partial_reason,
+            ocr_summary=OCRDocumentSummaryDTO(**job.ocr_summary) if job.ocr_summary else None,
+            visual_redaction_blocked=job.has_unredactable_scanned_pages,
         )
 
     def purge_expired(self) -> int:
@@ -329,4 +495,5 @@ class DocumentUseCases:
             max_file_size_bytes=AppConfig.MAX_FILE_SIZE_BYTES,
             allowed_extensions=sorted(AppConfig.ALLOWED_EXTENSIONS),
             semantic_engine_enabled=AppConfig.ENABLE_GLINER,
+            ocr_enabled=AppConfig.ENABLE_OCR,
         )
