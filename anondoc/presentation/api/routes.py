@@ -6,7 +6,7 @@ at upload). Unknown, expired and unauthorized jobs all produce the same 404.
 """
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 
@@ -25,6 +25,7 @@ from anondoc.domain.entities import DocumentJob
 from anondoc.infrastructure.detection.factory import build_detector
 from anondoc.infrastructure.security.inspector import DocumentRejected
 from anondoc.infrastructure.storage.temp_storage import JOB_ID_RE
+from anondoc.presentation.api.upload_logging import set_upload_metadata
 
 router = APIRouter(prefix="/api/v1", tags=["Documents"])
 use_cases = DocumentUseCases(detector=build_detector())
@@ -45,9 +46,15 @@ def authorized_job(job_id: str, authorization: Optional[str] = Header(default=No
 
 
 @router.post("/documents", response_model=DocumentUploadResponseDTO, status_code=status.HTTP_201_CREATED)
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(request: Request, file: UploadFile = File(...)):
     """Carga de un único documento PDF o DOCX; el formato real se determina por su contenido."""
     content = await file.read(AppConfig.MAX_FILE_SIZE_BYTES + 1)
+    set_upload_metadata(
+        request,
+        size_bytes=len(content),
+        filename=file.filename,
+        content_type=file.content_type,
+    )
     if len(content) > AppConfig.MAX_FILE_SIZE_BYTES:
         raise DocumentRejected("file_too_large", f"El archivo excede el tamaño máximo permitido ({AppConfig.MAX_FILE_SIZE_BYTES // (1024 * 1024)} MB).")
     return await run_in_threadpool(use_cases.upload_document, file.filename or "", content)

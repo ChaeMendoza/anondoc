@@ -27,6 +27,10 @@ from anondoc.infrastructure.security.inspector import DocumentRejected
 from anondoc.presentation.api.middleware import BodySizeLimitMiddleware, security_middleware
 from anondoc.presentation.api.routes import router as api_router
 from anondoc.presentation.api.routes import use_cases
+from anondoc.presentation.api.upload_logging import (
+    classify_multipart_http_error,
+    log_upload_rejection_from_request,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("anondoc.app")
@@ -81,24 +85,60 @@ def _error(status_code: int, code: str, message: str, headers: dict = None) -> J
 
 
 @app.exception_handler(DocumentRejected)
-async def _rejected(_: Request, exc: DocumentRejected):
-    return _error(413 if exc.code == "file_too_large" else 400, exc.code, exc.message)
+async def _rejected(request: Request, exc: DocumentRejected):
+    status_code = 413 if exc.code == "file_too_large" else 400
+    job_id = getattr(exc, "job_id", None)
+    if exc.code == "file_too_large":
+        stage = "size_limit"
+    elif job_id:
+        stage = "security_inspection"
+    else:
+        stage = "format_validation"
+    log_upload_rejection_from_request(
+        request,
+        stage=stage,
+        code=exc.code,
+        status_code=status_code,
+        job_id=job_id,
+    )
+    return _error(status_code, exc.code, exc.message)
 
 
 @app.exception_handler(WorkerError)
-async def _worker_error(_: Request, exc: WorkerError):
+async def _worker_error(request: Request, exc: WorkerError):
     client_errors = {"timeout": 422, "resource_limit": 422, "processing_error": 422}
     status_code = client_errors.get(exc.code, 400)
+    log_upload_rejection_from_request(
+        request,
+        stage="security_inspection",
+        code=exc.code,
+        status_code=status_code,
+        job_id=getattr(exc, "job_id", None),
+    )
     return _error(status_code, exc.code, exc.message)
 
 
 @app.exception_handler(ServerBusy)
-async def _busy(_: Request, __: ServerBusy):
+async def _busy(request: Request, exc: ServerBusy):
+    log_upload_rejection_from_request(
+        request,
+        stage="capacity",
+        code="server_busy",
+        status_code=503,
+        job_id=getattr(exc, "job_id", None),
+    )
     return _error(503, "server_busy", "El servidor está ocupado. Intente de nuevo en unos segundos.", {"Retry-After": "10"})
 
 
 @app.exception_handler(JobLimitReached)
-async def _job_limit(_: Request, __: JobLimitReached):
+async def _job_limit(request: Request, exc: JobLimitReached):
+    log_upload_rejection_from_request(
+        request,
+        stage="capacity",
+        code="capacity",
+        status_code=503,
+        job_id=getattr(exc, "job_id", None),
+    )
     return _error(503, "capacity", "Capacidad máxima alcanzada. Intente más tarde.", {"Retry-After": "60"})
 
 
@@ -127,14 +167,34 @@ async def _visual_redaction_unsupported(_: Request, exc: VisualRedactionUnsuppor
 
 
 @app.exception_handler(RequestValidationError)
-async def _validation(_: Request, exc: RequestValidationError):
+async def _validation(request: Request, exc: RequestValidationError):
+    log_upload_rejection_from_request(
+        request,
+        stage="request_validation",
+        code="validation_error",
+        status_code=422,
+    )
     # Field locations only: the default handler echoes the submitted input.
     fields = [".".join(str(p) for p in e.get("loc", ())) for e in exc.errors()]
     return JSONResponse({"detail": "Solicitud inválida.", "code": "validation_error", "fields": fields}, status_code=422)
 
 
 @app.exception_handler(StarletteHTTPException)
-async def _http(_: Request, exc: StarletteHTTPException):
+async def _http(request: Request, exc: StarletteHTTPException):
+    if exc.status_code == 400:
+        log_upload_rejection_from_request(
+            request,
+            stage="multipart_parse",
+            code=classify_multipart_http_error(exc.detail),
+            status_code=exc.status_code,
+        )
+    else:
+        log_upload_rejection_from_request(
+            request,
+            stage="http_middleware",
+            code="http_error",
+            status_code=exc.status_code,
+        )
     return JSONResponse({"detail": exc.detail, "code": "http_error"}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
 

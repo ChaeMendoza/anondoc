@@ -10,6 +10,15 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from anondoc.config import AppConfig
+from anondoc.presentation.api.upload_logging import (
+    extract_correlation_id,
+    extract_raw_content_type,
+    init_upload_metadata,
+    is_upload_request,
+    log_upload_rejection,
+    log_upload_rejection_from_request,
+    sanitize_mime,
+)
 
 # Multipart framing overhead allowed on top of the file limit.
 BODY_OVERHEAD_BYTES = 1024 * 1024
@@ -39,15 +48,38 @@ class BodySizeLimitMiddleware:
             return await self.app(scope, receive, send)
 
         limit = AppConfig.MAX_FILE_SIZE_BYTES + BODY_OVERHEAD_BYTES
-        declared = dict(scope["headers"]).get(b"content-length")
+        headers = scope["headers"]
+        is_upload = is_upload_request(scope.get("method"), scope.get("path"))
+        declared = dict(headers).get(b"content-length")
         too_large = JSONResponse(
             {"detail": "La solicitud excede el tamaño máximo permitido.", "code": "request_too_large"}, status_code=413
         )
         if declared is not None:
             try:
-                if int(declared) > limit:
+                declared_size = int(declared)
+                if declared_size > limit:
+                    if is_upload:
+                        log_upload_rejection(
+                            stage="size_limit",
+                            code="request_too_large",
+                            status_code=413,
+                            size_bytes=declared_size,
+                            declared_ext="none",
+                            content_type=sanitize_mime(extract_raw_content_type(headers)),
+                            correlation_id=extract_correlation_id(headers),
+                        )
                     return await too_large(scope, receive, send)
             except ValueError:
+                if is_upload:
+                    log_upload_rejection(
+                        stage="http_middleware",
+                        code="bad_request",
+                        status_code=400,
+                        size_bytes=None,
+                        declared_ext="none",
+                        content_type=sanitize_mime(extract_raw_content_type(headers)),
+                        correlation_id=extract_correlation_id(headers),
+                    )
                 return await JSONResponse({"detail": "Solicitud inválida.", "code": "bad_request"}, status_code=400)(scope, receive, send)
 
         received = 0
@@ -72,6 +104,16 @@ class BodySizeLimitMiddleware:
             await self.app(scope, limited_receive, tracking_send)
         except _BodyTooLarge:
             if not started:
+                if is_upload:
+                    log_upload_rejection(
+                        stage="size_limit",
+                        code="request_too_large",
+                        status_code=413,
+                        size_bytes=received,
+                        declared_ext="none",
+                        content_type=sanitize_mime(extract_raw_content_type(headers)),
+                        correlation_id=extract_correlation_id(headers),
+                    )
                 await too_large(scope, receive, send)
 
 
@@ -111,11 +153,17 @@ def client_key(request) -> str:
 async def security_middleware(request, call_next):
     key = client_key(request)
     path = request.url.path
+    is_upload = is_upload_request(request.method, path)
+    if is_upload:
+        init_upload_metadata(request)
     if path.startswith("/api/"):
         if not limiter.allow(f"all:{key}", AppConfig.RATE_LIMIT_REQUESTS, AppConfig.RATE_LIMIT_WINDOW_SECONDS):
+            if is_upload:
+                log_upload_rejection_from_request(request, stage="rate_limit", code="rate_limited", status_code=429)
             return _limited()
-        if request.method == "POST" and path == "/api/v1/documents":
+        if is_upload:
             if not limiter.allow(f"upload:{key}", AppConfig.UPLOAD_RATE_LIMIT, AppConfig.RATE_LIMIT_WINDOW_SECONDS):
+                log_upload_rejection_from_request(request, stage="rate_limit", code="rate_limited", status_code=429)
                 return _limited()
 
     response = await call_next(request)
