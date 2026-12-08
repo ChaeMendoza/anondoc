@@ -284,10 +284,11 @@ class DocumentUseCases:
             job_manager.create_job(job)
         except (WorkerError, DocumentRejected) as exc:
             self.storage.cleanup_job(job_id)
-            security_log.warning("event=upload_rejected job=%s code=%s", job_id, exc.code)
+            exc.job_id = job_id
             raise
-        except Exception:
+        except Exception as exc:
             self.storage.cleanup_job(job_id)
+            exc.job_id = job_id
             raise
         ops_log.info("op=upload job=%s result=ok duration_ms=%d", job_id, (time.monotonic() - started) * 1000)
 
