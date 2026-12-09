@@ -7,6 +7,7 @@ from typing import Callable, List, Dict, Any, Tuple, Optional
 from anondoc.domain.entities import (
     AnonymizationStrategy,
     BoundingBox,
+    ContextualDecision,
     OCRResult,
     PIIEntity,
 )
@@ -66,6 +67,36 @@ class IPIIDetector(ABC):
     @abstractmethod
     def detect_entities(self, text_blocks: List[Dict[str, Any]]) -> List[PIIEntity]:
         """Detects PII entities across extracted text blocks."""
+        pass
+
+
+class IContextualDisambiguator(ABC):
+    """
+    Provider-neutral domain port for optional local contextual disambiguation of existing PII candidates.
+    Implementations receive only bounded context windows around candidates and must never mutate
+    entity spans, offsets, or original_text.
+    """
+
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """Stable identifier of the disambiguation engine (e.g. 'ollama')."""
+        pass
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Returns True if the local contextual engine and configured model are ready."""
+        pass
+
+    @abstractmethod
+    def disambiguate_candidates(
+        self,
+        candidates: List[Tuple[PIIEntity, str]],
+    ) -> List[ContextualDecision]:
+        """
+        Evaluates each (candidate_entity, bounded_context_window) pair and returns one
+        ContextualDecision per candidate in matching order.
+        """
         pass
 
 class IDocumentAnonymizer(ABC):

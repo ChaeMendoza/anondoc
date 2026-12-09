@@ -181,6 +181,26 @@ class PageOCRReport:
             "reason": self.reason,
         }
 
+class DisambiguationVerdict(str, Enum):
+    """Structured contextual classification returned by a local disambiguator."""
+    PERSONAL_DATA = "PERSONAL_DATA"
+    NON_PERSONAL = "NON_PERSONAL"
+    UNCERTAIN = "UNCERTAIN"
+
+
+@dataclass
+class ContextualDecision:
+    """Auditable record of a contextual disambiguation decision on a single candidate (zero raw PII)."""
+    entity_id: str
+    verdict: DisambiguationVerdict = DisambiguationVerdict.UNCERTAIN
+    engine: str = "ollama"
+    model: Optional[str] = None
+    reason_code: str = "unspecified"
+    confidence: Optional[float] = None
+    action_taken: str = "retained"
+    latency_ms: float = 0.0
+
+
 @dataclass
 class DetectionExecutionStatus:
     """Provider-agnostic execution summary for multi-layer PII detection."""
@@ -188,6 +208,7 @@ class DetectionExecutionStatus:
     reason: Optional[str] = None
     degraded_engines: List[str] = field(default_factory=list)
     active_engines: List[str] = field(default_factory=list)
+    disambiguation_stats: Dict[str, int] = field(default_factory=dict)
 
 @dataclass
 class PIIEntity:
@@ -210,6 +231,7 @@ class PIIEntity:
     requires_manual_review: bool = False
     block_index: Optional[int] = None
     source_engines: List[str] = field(default_factory=list)
+    contextual_decision: Optional[ContextualDecision] = None
 
 @dataclass
 class DocumentJob:

@@ -59,6 +59,28 @@ class AppConfig:
     # Optional local semantic layer (GLiNER). Off by default: deterministic detection only.
     ENABLE_GLINER: bool = os.getenv("ANONDOC_ENABLE_GLINER", "False").lower() in ("true", "1", "yes")
 
+    # Optional local contextual disambiguation via Ollama. Off by default.
+    ENABLE_OLLAMA: bool = os.getenv("ANONDOC_ENABLE_OLLAMA", "False").lower() in ("true", "1", "yes")
+    OLLAMA_BASE_URL: str = (
+        os.getenv("ANONDOC_OLLAMA_BASE_URL")
+        or os.getenv("OLLAMA_BASE_URL")
+        or "http://127.0.0.1:11434"
+    ).strip()
+    OLLAMA_MODEL: str = (
+        os.getenv("ANONDOC_OLLAMA_MODEL")
+        or os.getenv("OLLAMA_MODEL")
+        or ""
+    ).strip()
+    OLLAMA_TIMEOUT_SECONDS: float = float(os.getenv("ANONDOC_OLLAMA_TIMEOUT", "15.0"))
+    OLLAMA_DOC_TIMEOUT_SECONDS: float = float(os.getenv("ANONDOC_OLLAMA_DOC_TIMEOUT", "60.0"))
+    OLLAMA_CONNECT_TIMEOUT_SECONDS: float = float(os.getenv("ANONDOC_OLLAMA_CONNECT_TIMEOUT", "2.0"))
+    OLLAMA_MAX_CONCURRENCY: int = _env_int("ANONDOC_OLLAMA_MAX_CONCURRENCY", 1)
+    OLLAMA_MAX_CANDIDATES_PER_DOC: int = _env_int("ANONDOC_OLLAMA_MAX_CANDIDATES", 25)
+    OLLAMA_CONTEXT_WINDOW_CHARS: int = _env_int("ANONDOC_OLLAMA_CONTEXT_WINDOW", 180)
+    OLLAMA_ALLOW_INTERNAL_HOST: bool = os.getenv("ANONDOC_OLLAMA_ALLOW_INTERNAL_HOST", "False").lower() in ("true", "1", "yes")
+    # Disambiguation policy action on authorized LOW/MEDIUM NON_PERSONAL verdicts: 'deselect' | 'filter' | 'advisory'
+    OLLAMA_DISAMBIGUATION_POLICY: str = os.getenv("ANONDOC_OLLAMA_POLICY", "deselect").strip().lower() or "deselect"
+
     # Local OCR configuration (Phase 1: local detection on scanned PDFs; no external APIs).
     ENABLE_OCR: bool = os.getenv("ANONDOC_ENABLE_OCR", "True").lower() in ("true", "1", "yes")
     OCR_ENGINE: str = os.getenv("ANONDOC_OCR_ENGINE", "tesseract").strip().lower()
