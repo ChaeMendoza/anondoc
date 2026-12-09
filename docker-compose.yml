@@ -25,6 +25,7 @@ services:
       - ANONDOC_RATE_LIMIT=120
       - ANONDOC_UPLOAD_RATE_LIMIT=10
       - ANONDOC_TEMP_DIR=/tmp/anondoc
+      - TMPDIR=/tmp/anondoc
       # Fase 1: OCR local selectivo por página (Tesseract 5 + español + OSD)
       - ANONDOC_ENABLE_OCR=true
       - ANONDOC_OCR_ENGINE=tesseract
