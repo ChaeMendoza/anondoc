@@ -49,3 +49,37 @@ PYTHONPATH=. .venv/bin/python tests/benchmark/run_benchmark.py
 
 - `build_person_fp_dataset.py` genera `dataset_person_fp.jsonl` (8 documentos con los 12 falsos positivos reportados, nombres reales, encabezados apilados, identificadores documentales y fragmentos truncados). Se escribió a partir de los casos reportados: mide la corrección, **no es un holdout independiente** (el holdout sigue siendo `dataset_fp_holdout.jsonl`).
 - `person_fix_before_*.json` / `person_fix_after_*.json` son los resultados (determinista e híbrido) sobre los cinco datasets, capturados con el código de Fase 2 y con el de Fase 3, y comparables con `run_fp_benchmark.py compare`. Los resultados de Fases 0, 1 y 2 no se modifican.
+
+## Fase 2B — Benchmark v2 (evaluación reproducible multimotor)
+
+Ubicado en `tests/benchmark/v2/`, sin modificar datasets ni resultados históricos:
+
+- `v2/schema.py`: Esquema multi-bloque v2 (`dataset_version: "2.0.0"`), adaptador de solo lectura para datasets históricos v1 y validador estricto de Ground Truth (`doc_id`, `block_index`, `page_or_section`, `category`, `text`, `start_char`, `end_char`, `justification`, cero solapamientos en GT y cero colisiones con `preserve`/`ambiguous`).
+- `v2/build_dataset_v2.py` y `v2/dataset_v2.jsonl`: Dataset sintético versionado (18 documentos, 28 bloques, 1.417 palabras, 95 entidades GT, 61 `preserve`, 4 `ambiguous`) que cubre nombres compuestos con partículas (`de`, `del`, `de la`, `de los`), nombres en MAYÚSCULAS, instituciones dentro/fuera del lexicón, colisiones numéricas ecuatorianas, correos personales vs institucionales, direcciones con tildes, documentos extensos multipágina, celdas DOCX multipárrafo, ruido OCR y controles negativos. **Alcance:** los casos son 100% sintéticos y controlados para comparación reproducible y detección de regresiones entre motores; no constituyen evidencia de rendimiento sobre documentos reales de producción.
+- `v2/evaluator.py`: Evalúa y reporta **por separado** dos políticas de coincidencia sin mezclarlas:
+  - `exact`: mismo bloque, misma categoría y offsets `(start_char, end_char)` idénticos (biyección 1-a-1).
+  - `partial`: mismo bloque, misma categoría y solapamiento > 0 (biyección 1-a-1 por mejor IoU).
+  - Incluye diagnóstico de errores de offsets (`out_of_bounds`, `text_mismatch`, `boundary_mismatches`), `preservation_violations`, exclusión transparente de `ambiguous`, duplicados, desajustes de categoría, desglose por categoría/etiqueta/dataset/global y latencia (media, P50, P95).
+- `v2/engines.py`: Registro extensible de motores (`deterministic`, `gliner`, `hybrid_gliner`, preparado para añadir `ollama` en Fase 3 vía `register(...)`). Si GLiNER no está disponible o carece de pesos offline, informa explícitamente `status: "not_evaluated"` sin simular resultados.
+- `v2/run_benchmark_v2.py`: CLI reproducible que guarda `run_id`, fecha UTC, commit Git, entorno, manifiesto SHA-256 de datasets y matriz comparativa sin sobrescribir archivos existentes (`--out`).
+
+Ejemplos de ejecución:
+
+```bash
+# Evaluar los 3 motores sobre dataset v2
+PYTHONPATH=. .venv/bin/python tests/benchmark/v2/run_benchmark_v2.py run \
+  --engines deterministic,gliner,hybrid_gliner \
+  --datasets v2 \
+  --label phase2b_v2 \
+  --out /tmp/bench_v2.json
+
+# Evaluar sobre v2 + todos los datasets históricos (en modo solo lectura)
+PYTHONPATH=. .venv/bin/python tests/benchmark/v2/run_benchmark_v2.py run \
+  --engines deterministic,gliner,hybrid_gliner \
+  --datasets all \
+  --label phase2b_all
+
+# Comparar dos corridas v2
+PYTHONPATH=. .venv/bin/python tests/benchmark/v2/run_benchmark_v2.py compare \
+  /tmp/run_a.json /tmp/run_b.json --engine-a deterministic --engine-b deterministic
+```
