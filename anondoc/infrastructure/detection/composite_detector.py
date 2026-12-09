@@ -13,13 +13,20 @@ import threading
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from anondoc.domain.entities import (
+    ContextualDecision,
     DetectionConfidence,
     DetectionExecutionStatus,
     EntityCategory,
     PIIEntity,
 )
-from anondoc.domain.interfaces import DetectorBusyError, IPIIDetector
+from anondoc.domain.interfaces import (
+    DetectorBusyError,
+    IContextualDisambiguator,
+    IPIIDetector,
+)
 from anondoc.infrastructure.detection.context_analyzer import ContextAnalyzer
+from anondoc.infrastructure.detection.disambiguation_policy import DisambiguationPolicy
+from anondoc.infrastructure.detection.ollama_disambiguator import build_bounded_context
 from anondoc.infrastructure.detection.pii_detector import HybridPIIDetector
 
 ops_log = logging.getLogger("anondoc.ops")
@@ -58,18 +65,26 @@ def _merge_sources(*entities: PIIEntity) -> List[str]:
 
 class CompositePIIDetector(IPIIDetector):
     """
-    Two-layer hybrid detector combining deterministic rules (Layer 1)
-    with a local semantic detector (Layer 2).
+    Multi-layer hybrid detector combining:
+    - Layer 1: Deterministic rules (HybridPIIDetector)
+    - Layer 2 (optional): Local semantic detector (e.g. GLiNER)
+    - Layer 3 (optional): Local contextual disambiguator (e.g. Ollama) under DisambiguationPolicy
     """
 
     def __init__(
         self,
         deterministic_detector: Optional[IPIIDetector] = None,
         semantic_detector: Optional[IPIIDetector] = None,
+        disambiguator: Optional[IContextualDisambiguator] = None,
+        disambiguation_policy: Optional[DisambiguationPolicy] = None,
+        context_window_chars: int = 180,
     ):
         self.deterministic_detector = deterministic_detector or HybridPIIDetector()
         self.semantic_detector = semantic_detector
-        # Per-thread: analyses run concurrently in the API threadpool and must not share the flag.
+        self.disambiguator = disambiguator
+        self.disambiguation_policy = disambiguation_policy or DisambiguationPolicy()
+        self.context_window_chars = max(40, int(context_window_chars))
+        # Per-thread: analyses run concurrently in the API threadpool and must not share state.
         self._state = threading.local()
 
     @property
@@ -83,6 +98,15 @@ class CompositePIIDetector(IPIIDetector):
         if "gliner" in cls_name:
             return "gliner"
         return "semantic"
+
+    @property
+    def _disambiguator_name(self) -> str:
+        if self.disambiguator is None:
+            return "disambiguator"
+        explicit = getattr(self.disambiguator, "name", None)
+        if isinstance(explicit, str) and explicit.strip():
+            return explicit.strip().lower()
+        return type(self.disambiguator).__name__.lower()
 
     @property
     def is_semantic_available(self) -> bool:
@@ -113,35 +137,107 @@ class CompositePIIDetector(IPIIDetector):
         """'unavailable', 'busy' or 'failed' when the last analysis on this thread was partial."""
         return getattr(self._state, "reason", None)
 
-    def _mark(self, partial: bool, reason: Optional[str] = None) -> None:
+    @property
+    def last_pre_disambiguation_entities(self) -> List[PIIEntity]:
+        """Snapshot of original Layer 1/2 detections before optional Layer 3 disambiguation."""
+        return list(getattr(self._state, "pre_disambiguation_entities", []) or [])
+
+    @property
+    def last_disambiguation_decisions(self) -> List[ContextualDecision]:
+        """Auditable list of contextual decisions recorded on the last analysis on this thread."""
+        return list(getattr(self._state, "disambiguation_decisions", []) or [])
+
+    def _set_status(
+        self,
+        *,
+        partial: bool,
+        reason: Optional[str],
+        active_engines: List[str],
+        degraded_engines: List[str],
+        disambiguation_stats: Optional[Dict[str, int]] = None,
+    ) -> None:
         self._state.partial = partial
         self._state.reason = reason
-        sem_name = self._semantic_engine_name
         self._state.status = DetectionExecutionStatus(
             is_partial=partial,
+            reason=reason,
+            degraded_engines=list(degraded_engines),
+            active_engines=list(active_engines),
+            disambiguation_stats=dict(disambiguation_stats or {}),
+        )
+
+    def _mark(self, partial: bool, reason: Optional[str] = None) -> None:
+        sem_name = self._semantic_engine_name
+        self._set_status(
+            partial=partial,
             reason=reason,
             degraded_engines=[sem_name] if partial else [],
             active_engines=["deterministic"] if partial else ["deterministic", sem_name],
         )
 
     def detect_entities(self, text_blocks: List[Dict[str, Any]]) -> List[PIIEntity]:
+        self._state.pre_disambiguation_entities = []
+        self._state.disambiguation_decisions = []
+
         det_entities = self.deterministic_detector.detect_entities(text_blocks)
 
-        if not self.is_semantic_available:
-            self._mark(True, "unavailable")
-            return det_entities
+        active_engines: List[str] = ["deterministic"]
+        degraded_engines: List[str] = []
+        partial_reason: Optional[str] = None
 
-        self._mark(False)
-        try:
-            sem_entities = self.semantic_detector.detect_entities(text_blocks)
-        except Exception as exc:
-            security_log.warning("event=semantic_inference_failed error=%s", type(exc).__name__)
-            self._mark(True, "busy" if isinstance(exc, DetectorBusyError) else "failed")
-            return det_entities
+        # Layer 2 (semantic detector):
+        # Preserve exact Phase 2A semantics when semantic_detector=None and no disambiguator is set.
+        expect_semantic = (self.semantic_detector is not None) or (self.disambiguator is None)
+        merged_entities: List[PIIEntity] = det_entities
 
-        if not sem_entities:
-            return det_entities
+        if expect_semantic:
+            sem_name = self._semantic_engine_name
+            if not self.is_semantic_available:
+                degraded_engines.append(sem_name)
+                partial_reason = "unavailable"
+            else:
+                try:
+                    sem_entities = self.semantic_detector.detect_entities(text_blocks)
+                    active_engines.append(sem_name)
+                    if sem_entities:
+                        merged_entities = self._fuse_det_and_sem(text_blocks, det_entities, sem_entities)
+                except Exception as exc:
+                    security_log.warning("event=semantic_inference_failed error=%s", type(exc).__name__)
+                    degraded_engines.append(sem_name)
+                    partial_reason = "busy" if isinstance(exc, DetectorBusyError) else "failed"
 
+        # Layer 3 (optional contextual disambiguation)
+        disamb_stats: Dict[str, int] = {}
+        final_entities = merged_entities
+        self._state.pre_disambiguation_entities = list(merged_entities)
+
+        if self.disambiguator is not None:
+            final_entities, disamb_stats, disamb_err_reason = self._apply_disambiguation(
+                text_blocks, merged_entities
+            )
+            disamb_name = self._disambiguator_name
+            if disamb_err_reason is not None:
+                degraded_engines.append(disamb_name)
+                if partial_reason is None:
+                    partial_reason = disamb_err_reason
+            else:
+                active_engines.append(disamb_name)
+
+        self._set_status(
+            partial=bool(degraded_engines),
+            reason=partial_reason if degraded_engines else None,
+            active_engines=active_engines,
+            degraded_engines=degraded_engines,
+            disambiguation_stats=disamb_stats,
+        )
+        return final_entities
+
+    def _fuse_det_and_sem(
+        self,
+        text_blocks: List[Dict[str, Any]],
+        det_entities: List[PIIEntity],
+        sem_entities: List[PIIEntity],
+    ) -> List[PIIEntity]:
         # Index blocks by position so blocks sharing the same page_or_section (e.g. multi-paragraph DOCX cells)
         # never collide during fusion, while preserving compatibility with stubs that omit block_index.
         page_to_indices: Dict[str, List[int]] = {}
@@ -183,6 +279,147 @@ class CompositePIIDetector(IPIIDetector):
             all_merged.extend(merged_block)
 
         return all_merged
+
+    def _apply_disambiguation(
+        self,
+        text_blocks: List[Dict[str, Any]],
+        entities: List[PIIEntity],
+    ) -> Tuple[List[PIIEntity], Dict[str, int], Optional[str]]:
+        """
+        Runs optional Layer 3 contextual disambiguation on policy-eligible candidates.
+        Guarantees:
+        - Original detections are preserved on any disambiguator failure.
+        - Entity spans, offsets, original_text, category and block_index are immutable.
+        - Only policy-authorized decisions alter the effective output.
+        """
+        if self.disambiguator is None:
+            return entities, {}, None
+        disamb_name = self._disambiguator_name
+
+        if not self.disambiguator.is_available():
+            return entities, {"total_candidates": len(entities), "evaluated": 0}, "unavailable"
+
+        # Map pages -> block indices for bounded context lookup
+        page_to_indices: Dict[str, List[int]] = {}
+        for idx, blk in enumerate(text_blocks):
+            page_to_indices.setdefault(str(blk.get("page_or_section", "1")), []).append(idx)
+
+        eligible_pairs: List[Tuple[PIIEntity, str]] = []
+        immutable_snapshots: Dict[str, Tuple[int, int, str, EntityCategory, Optional[int]]] = {}
+        eligible_ids: Set[str] = set()
+
+        for ent in entities:
+            if not self.disambiguation_policy.is_eligible(ent):
+                continue
+            blk_text: Optional[str] = None
+            if ent.block_index is not None and 0 <= ent.block_index < len(text_blocks):
+                blk_text = text_blocks[ent.block_index].get("text", "")
+            else:
+                matching = page_to_indices.get(str(ent.page_or_section), ())
+                if len(matching) == 1:
+                    blk_text = text_blocks[matching[0]].get("text", "")
+
+            bounded_ctx = build_bounded_context(
+                blk_text,
+                ent.start_char,
+                ent.end_char,
+                fallback_context=ent.context,
+                window_chars=self.context_window_chars,
+            )
+            eligible_pairs.append((ent, bounded_ctx))
+            eligible_ids.add(ent.id)
+            immutable_snapshots[ent.id] = (
+                ent.start_char,
+                ent.end_char,
+                ent.original_text,
+                ent.category,
+                ent.block_index,
+            )
+
+        if not eligible_pairs:
+            return entities, {
+                "total_candidates": len(entities),
+                "evaluated": 0,
+                "skipped_ineligible": len(entities),
+            }, None
+
+        try:
+            raw_decisions = self.disambiguator.disambiguate_candidates(eligible_pairs)
+        except Exception as exc:
+            security_log.warning(
+                "event=contextual_disambiguation_failed engine=%s error=%s",
+                disamb_name,
+                type(exc).__name__,
+            )
+            # Restore immutable fields in case a buggy disambiguator attempted in-place mutation
+            self._restore_immutable_fields(entities, immutable_snapshots)
+            err_reason = "busy" if isinstance(exc, DetectorBusyError) else "failed"
+            return entities, {
+                "total_candidates": len(entities),
+                "evaluated": 0,
+                "errors": 1,
+            }, err_reason
+
+        # Enforce immutability of spans, original_text, category, and block_index
+        self._restore_immutable_fields(entities, immutable_snapshots)
+
+        # Accept ONLY decisions targeting known eligible entity IDs (forbid invented entities)
+        decisions_by_id: Dict[str, ContextualDecision] = {}
+        valid_decisions: List[ContextualDecision] = []
+        for dec in raw_decisions or ():
+            if not isinstance(dec, ContextualDecision):
+                continue
+            if dec.entity_id not in eligible_ids or dec.entity_id in decisions_by_id:
+                security_log.warning("event=disambiguator_invalid_entity_id engine=%s", disamb_name)
+                continue
+            decisions_by_id[dec.entity_id] = dec
+            valid_decisions.append(dec)
+
+        self._state.disambiguation_decisions = valid_decisions
+        effective_entities, stats = self.disambiguation_policy.apply(entities, decisions_by_id)
+
+        # Merge operational error/timeout telemetry exposed by the disambiguator
+        call_stats = getattr(self.disambiguator, "last_call_stats", None)
+        degraded_reason: Optional[str] = None
+        if isinstance(call_stats, dict):
+            for key in ("attempted", "succeeded", "errors", "timeouts", "invalid_responses", "skipped_budget"):
+                if key in call_stats:
+                    stats[key] = int(call_stats[key])
+            if "injection_guarded" in call_stats:
+                stats["injection_guarded"] = max(
+                    stats.get("injection_guarded", 0), int(call_stats["injection_guarded"])
+                )
+            attempted = int(call_stats.get("attempted", 0))
+            succeeded = int(call_stats.get("succeeded", 0))
+            errors = int(call_stats.get("errors", 0))
+            if attempted > 0 and succeeded == 0 and errors >= attempted:
+                degraded_reason = "failed"
+
+        return effective_entities, stats, degraded_reason
+
+    @staticmethod
+    def _restore_immutable_fields(
+        entities: List[PIIEntity],
+        snapshots: Dict[str, Tuple[int, int, str, EntityCategory, Optional[int]]],
+    ) -> None:
+        for ent in entities:
+            snap = snapshots.get(ent.id)
+            if snap is None:
+                continue
+            s_char, e_char, orig_txt, cat, b_idx = snap
+            if (
+                ent.start_char != s_char
+                or ent.end_char != e_char
+                or ent.original_text != orig_txt
+                or ent.category != cat
+                or ent.block_index != b_idx
+            ):
+                security_log.warning("event=disambiguator_mutation_reverted category=%s", cat.value)
+                ent.start_char = s_char
+                ent.end_char = e_char
+                ent.original_text = orig_txt
+                ent.category = cat
+                ent.block_index = b_idx
 
     def _merge_page_entities(
         self,
