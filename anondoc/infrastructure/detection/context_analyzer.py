@@ -16,7 +16,12 @@ def _with_plurals(words: str) -> FrozenSet[str]:
     out: Set[str] = set()
     for w in words.split():
         out.add(w)
-        out.add(w + ("es" if w.endswith(("n", "l", "r", "d", "z")) else "s"))
+        if w.endswith("z"):
+            out.add(w[:-1] + "ces")
+        elif w.endswith(("n", "l", "r", "d")):
+            out.add(w + "es")
+        else:
+            out.add(w + "s")
     return frozenset(out)
 
 

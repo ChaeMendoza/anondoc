@@ -9,6 +9,23 @@ from anondoc.domain.validators import PIIValidators
 from anondoc.infrastructure.detection.patterns import DetectionPatterns
 from anondoc.infrastructure.detection.context_analyzer import ContextAnalyzer
 
+_CEDULA_CTX_KEYWORDS = ("cédula", "cedula", "identificación", "identificacion", "cc.", "c.i.")
+_ADDRESS_CTX_KEYWORDS = ("domicilio", "domiciliad", "reside", "residencia", "dirección", "direccion", "ubicad", "ubica", "inmueble", "predio", "entrega")
+_ADDRESS_QUALIFIER_RE = re.compile(r"(?i)(?:\d|\bs/n\b|\bintersecci[oó]n\b|\besquina\b|\bmz\.?\b|\bmanzana\b|\bsector\b|\bbarrio\b|\bciudadela\b|\burbanizaci[oó]n\b|\bpiso\b|\boficina\b)")
+_PHONE_CTX_KEYWORDS = ("telf", "teléfono", "telefono", "celular", "móvil", "movil", "contacto", "whatsapp", "llamada")
+_NON_PHONE_LEFT_KEYWORDS = (
+    "código", "codigo", "lote", "ean", "barra", "matrícula", "matricula", "oficio",
+    "resolución", "resolucion", "protección", "proteccion", "expediente", "juicio",
+    "proceso", "tarjeta", "cuenta", "cta.", "cédula", "cedula", "ruc", "pasaporte",
+    "partida", "licencia", "casillero", "memorando", "trámite", "tramite", "acta",
+)
+_CASE_YEAR_RE = re.compile(r"^\d{3,6}-(19|20)\d{2}$")
+
+
+def _spans_overlap(s1: int, e1: int, s2: int, e2: int) -> bool:
+    return max(s1, s2) < min(e1, e2)
+
+
 class HybridPIIDetector(IPIIDetector):
     """Detects personal data with multi-stage verification and confidence scoring."""
 
@@ -57,7 +74,7 @@ class HybridPIIDetector(IPIIDetector):
                             page_or_section=page_or_section,
                             validation_details=reason
                         ))
-                    elif any(k in ctx.lower() for k in ["cédula", "cedula", "identificación", "cc.", "c.i."]):
+                    elif any(k in text[max(0, match.start() - 35):match.start()].lower() for k in _CEDULA_CTX_KEYWORDS):
                         block_entities.append(PIIEntity(
                             category=EntityCategory.ECUADOR_CEDULA,
                             original_text=val,
@@ -121,20 +138,36 @@ class HybridPIIDetector(IPIIDetector):
                     val = match.group(0).strip()
                     # Filter out short sequences that are not real phones
                     digits = [c for c in val if c.isdigit()]
-                    if len(digits) >= 7 and len(digits) <= 15:
-                        ctx = ContextAnalyzer.extract_window(text, match.start(), match.end())
-                        has_phone_context = any(k in ctx.lower() for k in ["telf", "teléfono", "telefono", "celular", "móvil", "movil", "contacto"])
-                        confidence = DetectionConfidence.HIGH if (val.startswith("+593") or val.startswith("09") or has_phone_context) else DetectionConfidence.MEDIUM
-                        block_entities.append(PIIEntity(
-                            category=EntityCategory.PHONE,
-                            original_text=val,
-                            start_char=match.start(),
-                            end_char=match.end(),
-                            confidence=confidence,
-                            context=ctx,
-                            page_or_section=page_or_section,
-                            validation_details="Número telefónico identificado"
-                        ))
+                    if len(digits) < 7 or len(digits) > 15:
+                        continue
+                    left_ctx = text[max(0, match.start() - 40):match.start()].lower()
+                    ctx = ContextAnalyzer.extract_window(text, match.start(), match.end())
+                    has_phone_left = any(k in left_ctx for k in _PHONE_CTX_KEYWORDS)
+                    has_phone_context = has_phone_left or any(k in ctx.lower() for k in _PHONE_CTX_KEYWORDS)
+                    has_non_phone_left = any(k in left_ctx for k in _NON_PHONE_LEFT_KEYWORDS)
+                    is_hyphen_code = (
+                        (match.start() > 0 and text[match.start() - 1] == "-")
+                        or (match.end() < len(text) and text[match.end()] == "-")
+                        or bool(_CASE_YEAR_RE.match(val))
+                    )
+                    if not has_phone_left and (has_non_phone_left or is_hyphen_code):
+                        continue
+                    is_ec_mobile_or_intl = val.startswith("+593") or val.startswith("09")
+                    confidence = (
+                        DetectionConfidence.HIGH
+                        if (is_ec_mobile_or_intl or has_phone_context)
+                        else DetectionConfidence.MEDIUM
+                    )
+                    block_entities.append(PIIEntity(
+                        category=EntityCategory.PHONE,
+                        original_text=val,
+                        start_char=match.start(),
+                        end_char=match.end(),
+                        confidence=confidence,
+                        context=ctx,
+                        page_or_section=page_or_section,
+                        validation_details="Número telefónico identificado"
+                    ))
 
             # 6. Direcciones IPv4
             if EntityCategory.IP_ADDRESS in self.active_categories:
@@ -191,6 +224,24 @@ class HybridPIIDetector(IPIIDetector):
                         validation_details="Número de pasaporte con contexto"
                     ))
 
+            # 8b. Nombres de usuario (con disparador técnico explícito o @handle)
+            if EntityCategory.USERNAME in self.active_categories:
+                for match in DetectionPatterns.USERNAME_REGEX.finditer(text):
+                    group_idx = next((idx for idx in (1, 2, 3) if match.group(idx)), None)
+                    if group_idx is None:
+                        continue
+                    val = match.group(group_idx).strip()
+                    block_entities.append(PIIEntity(
+                        category=EntityCategory.USERNAME,
+                        original_text=val,
+                        start_char=match.start(group_idx),
+                        end_char=match.end(group_idx),
+                        confidence=DetectionConfidence.HIGH if group_idx in (1, 2) else DetectionConfidence.MEDIUM,
+                        context=ContextAnalyzer.extract_window(text, match.start(), match.end()),
+                        page_or_section=page_or_section,
+                        validation_details="Nombre de usuario / alias identificado"
+                    ))
+
             # 9. Fechas de Nacimiento
             if EntityCategory.DATE_OF_BIRTH in self.active_categories:
                 for match in DetectionPatterns.DATE_OF_BIRTH_REGEX.finditer(text):
@@ -239,12 +290,12 @@ class HybridPIIDetector(IPIIDetector):
             # 12. Datos Financieros
             if EntityCategory.FINANCIAL_DATA in self.active_categories:
                 for match in DetectionPatterns.FINANCIAL_REGEX.finditer(text):
-                    val = match.group(0).strip()
+                    val = match.group(1).strip()
                     block_entities.append(PIIEntity(
                         category=EntityCategory.FINANCIAL_DATA,
                         original_text=val,
-                        start_char=match.start(),
-                        end_char=match.end(),
+                        start_char=match.start(1),
+                        end_char=match.end(1),
                         confidence=DetectionConfidence.MEDIUM,
                         context=ContextAnalyzer.extract_window(text, match.start(), match.end()),
                         page_or_section=page_or_section,
@@ -255,6 +306,11 @@ class HybridPIIDetector(IPIIDetector):
             if EntityCategory.ADDRESS in self.active_categories:
                 for match in DetectionPatterns.ADDRESS_REGEX.finditer(text):
                     val = match.group(0).strip()
+                    left_ctx = text[max(0, match.start() - 45):match.start()].lower()
+                    has_addr_ctx = any(k in left_ctx for k in _ADDRESS_CTX_KEYWORDS)
+                    has_qualifier = bool(_ADDRESS_QUALIFIER_RE.search(val))
+                    if not has_addr_ctx and not has_qualifier:
+                        continue
                     block_entities.append(PIIEntity(
                         category=EntityCategory.ADDRESS,
                         original_text=val,
@@ -291,12 +347,23 @@ class HybridPIIDetector(IPIIDetector):
                             ))
 
                 # Nombres independientes (Media / Baja Confianza)
+                contextual_person_spans = sorted(
+                    (e.start_char, e.end_char)
+                    for e in block_entities
+                    if e.category == EntityCategory.PERSON
+                )
+                ctx_idx = 0
                 for span in self._standalone_person_spans(text):
                     val = text[span[0]:span[1]]
                     if ContextAnalyzer.is_common_institutional_phrase(val):
                         continue
-                    # Verificar si ya fue capturado con el patrón contextual
-                    already_captured = any(e.category == EntityCategory.PERSON and val in e.original_text for e in block_entities)
+                    # Verificar en O(1) amortizado si ya fue capturado en el mismo span por el patrón contextual
+                    while ctx_idx < len(contextual_person_spans) and contextual_person_spans[ctx_idx][1] <= span[0]:
+                        ctx_idx += 1
+                    already_captured = (
+                        ctx_idx < len(contextual_person_spans)
+                        and _spans_overlap(span[0], span[1], contextual_person_spans[ctx_idx][0], contextual_person_spans[ctx_idx][1])
+                    )
                     if not already_captured:
                         ctx = ContextAnalyzer.extract_window(text, span[0], span[1])
                         # Si tiene palabras como comparece, firma, autor, ciudadano, cliente -> MEDIA
@@ -312,6 +379,43 @@ class HybridPIIDetector(IPIIDetector):
                             page_or_section=page_or_section,
                             validation_details="Nombre propio detectado por estructura léxica"
                         ))
+
+            # Prioridad determinista de identificadores contextuales sobre colisiones genéricas:
+            # 1) BANK_ACCOUNT con contexto explícito prevalece sobre ECUADOR_CEDULA sin contexto de cédula.
+            # 2) ECUADOR_CEDULA / ECUADOR_RUC / CREDIT_CARD / BANK_ACCOUNT prevalecen sobre PHONE.
+            bank_accounts = [e for e in block_entities if e.category == EntityCategory.BANK_ACCOUNT]
+            if bank_accounts:
+                filtered_entities: List[PIIEntity] = []
+                for ent in block_entities:
+                    if ent.category == EntityCategory.ECUADOR_CEDULA:
+                        left_ctx = text[max(0, ent.start_char - 40):ent.start_char].lower()
+                        has_ced_left = any(k in left_ctx for k in _CEDULA_CTX_KEYWORDS)
+                        overlaps_bank = any(
+                            _spans_overlap(ent.start_char, ent.end_char, b.start_char, b.end_char)
+                            for b in bank_accounts
+                        )
+                        if overlaps_bank and not has_ced_left:
+                            continue
+                    filtered_entities.append(ent)
+                block_entities = filtered_entities
+
+            protected_numeric = [
+                e for e in block_entities
+                if e.category in (
+                    EntityCategory.ECUADOR_CEDULA,
+                    EntityCategory.ECUADOR_RUC,
+                    EntityCategory.CREDIT_CARD,
+                    EntityCategory.BANK_ACCOUNT,
+                )
+            ]
+            if protected_numeric:
+                block_entities = [
+                    e for e in block_entities
+                    if e.category != EntityCategory.PHONE or not any(
+                        _spans_overlap(e.start_char, e.end_char, p.start_char, p.end_char)
+                        for p in protected_numeric
+                    )
+                ]
 
             # Resolver colisiones y solapamientos dentro del bloque
             deduped = self._resolve_overlaps(block_entities)
