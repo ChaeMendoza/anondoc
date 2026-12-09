@@ -128,6 +128,7 @@ def run_benchmark_v2(
             }
             comparison_matrix.append({
                 "engine": eng_name,
+                "stage": resolution.config.get("stage"),
                 "status": resolution.status,
                 "reason": resolution.reason,
                 "exact_precision": None,
@@ -138,7 +139,10 @@ def run_benchmark_v2(
                 "partial_f1": None,
                 "preservation_violations": None,
                 "total_span_errors": None,
+                "uncertain_decisions": None,
+                "disambiguation_errors": None,
                 "elapsed_total_ms": None,
+                "mem_rss_mb": None,
             })
             continue
 
@@ -171,8 +175,11 @@ def run_benchmark_v2(
         }
 
         if global_summary is not None:
+            disamb_sum = global_summary.get("disambiguation_summary") or {}
+            has_disamb = global_summary.get("disambiguation_summary") is not None
             comparison_matrix.append({
                 "engine": eng_name,
+                "stage": resolution.config.get("stage"),
                 "status": status,
                 "reason": None,
                 "exact_precision": global_summary["exact"]["precision"],
@@ -183,11 +190,15 @@ def run_benchmark_v2(
                 "partial_f1": global_summary["partial"]["f1_score"],
                 "preservation_violations": global_summary["preservation_violations_count"],
                 "total_span_errors": global_summary["offset_errors"]["total_span_errors"],
+                "uncertain_decisions": disamb_sum.get("uncertain", 0) if has_disamb else None,
+                "disambiguation_errors": disamb_sum.get("errors", 0) if has_disamb else None,
                 "elapsed_total_ms": global_summary["elapsed_total_ms"],
+                "mem_rss_mb": global_summary.get("mem_rss_mb"),
             })
         else:
             comparison_matrix.append({
                 "engine": eng_name,
+                "stage": resolution.config.get("stage"),
                 "status": status,
                 "reason": "; ".join(eng_errors) if eng_errors else "error",
                 "exact_precision": None,
@@ -198,7 +209,10 @@ def run_benchmark_v2(
                 "partial_f1": None,
                 "preservation_violations": None,
                 "total_span_errors": None,
+                "uncertain_decisions": None,
+                "disambiguation_errors": None,
                 "elapsed_total_ms": None,
+                "mem_rss_mb": None,
             })
 
     return {
@@ -216,7 +230,10 @@ def run_benchmark_v2(
         "config": {
             "requested_engines": list(engine_names),
             "requested_datasets": list(dataset_paths.keys()),
-            "engine_options": dict(engine_options or {}),
+            "engine_options": {
+                k: v for k, v in (engine_options or {}).items()
+                if isinstance(v, (str, int, float, bool, list, dict)) or v is None
+            },
             "datasets_manifest": datasets_manifest,
         },
         "comparison_matrix": comparison_matrix,
@@ -283,27 +300,36 @@ def compare_reports(
 
 
 def _print_summary(report: Dict[str, Any]) -> None:
-    print("=" * 98)
+    print("=" * 116)
     print(f" ANONDOC BENCHMARK v2 | run_id={report['run_id']} | label={report['label']} | commit={report['git']['commit'][:7]}")
-    print("=" * 98)
+    print("=" * 116)
     print(
-        f"{'Motor':<16} | {'Estado':<13} | {'Exact P/R/F1':<23} | {'Partial P/R/F1':<23} | "
-        f"{'PresV':<5} | {'SpanE':<5} | {'ms':<8}"
+        f"{'Motor':<20} | {'Estado':<13} | {'Exact P/R/F1':<23} | {'Partial P/R/F1':<23} | "
+        f"{'PresV':<5} | {'SpanE':<5} | {'Unc/Err':<7} | {'ms':<9}"
     )
-    print("-" * 98)
+    print("-" * 116)
     for row in report["comparison_matrix"]:
         if row["status"] != "evaluated":
-            print(f"{row['engine']:<16} | {row['status']:<13} | {'N/A':<23} | {'N/A':<23} | {'-':<5} | {'-':<5} | {'-':<8}")
+            print(
+                f"{row['engine']:<20} | {row['status']:<13} | {'N/A':<23} | {'N/A':<23} | "
+                f"{'-':<5} | {'-':<5} | {'-':<7} | {'-':<9}"
+            )
             if row["reason"]:
                 print(f"  -> {row['reason']}")
             continue
         ex = f"{row['exact_precision']:.4f}/{row['exact_recall']:.4f}/{row['exact_f1']:.4f}"
         pa = f"{row['partial_precision']:.4f}/{row['partial_recall']:.4f}/{row['partial_f1']:.4f}"
-        print(
-            f"{row['engine']:<16} | {row['status']:<13} | {ex:<23} | {pa:<23} | "
-            f"{row['preservation_violations']:<5} | {row['total_span_errors']:<5} | {row['elapsed_total_ms']:<8.2f}"
+        unc_err = (
+            f"{row['uncertain_decisions']}/{row['disambiguation_errors']}"
+            if row.get("uncertain_decisions") is not None
+            else "-"
         )
-    print("=" * 98)
+        print(
+            f"{row['engine']:<20} | {row['status']:<13} | {ex:<23} | {pa:<23} | "
+            f"{row['preservation_violations']:<5} | {row['total_span_errors']:<5} | "
+            f"{unc_err:<7} | {row['elapsed_total_ms']:<9.2f}"
+        )
+    print("=" * 116)
 
 
 def _resolve_datasets_arg(raw: str) -> Dict[str, Path]:
@@ -328,10 +354,20 @@ def main(argv: List[str]) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run", help="Ejecuta Benchmark v2 sobre uno o más motores y datasets.")
-    p_run.add_argument("--engines", default="deterministic,gliner,hybrid_gliner")
+    p_run.add_argument("--engines", default="deterministic,gliner,hybrid_gliner,ollama_disambiguate,hybrid_ollama")
     p_run.add_argument("--datasets", default="v2", help="Nombres separados por coma (v2,phase0,phase1_holdout,fp_tuning,fp_holdout,person_fp) o 'all'.")
     p_run.add_argument("--label", default="benchmark_v2")
     p_run.add_argument("--out", help="Ruta JSON de salida (no sobrescribe archivos existentes).")
+    p_run.add_argument("--ollama-url", help="URL local de Ollama (por defecto AppConfig.OLLAMA_BASE_URL).")
+    p_run.add_argument("--ollama-model", help="Modelo Ollama ya instalado localmente para desambiguación.")
+    p_run.add_argument("--ollama-timeout", type=float, help="Timeout por candidato en segundos.")
+    p_run.add_argument("--ollama-doc-timeout", type=float, help="Presupuesto total por documento en segundos.")
+    p_run.add_argument(
+        "--ollama-policy",
+        choices=["filter", "deselect", "advisory"],
+        default="filter",
+        help="Política de aplicación de decisiones NON_PERSONAL autorizadas (por defecto: filter).",
+    )
 
     p_cmp = sub.add_parser("compare", help="Compara dos reportes Benchmark v2.")
     p_cmp.add_argument("run_a")
@@ -343,7 +379,21 @@ def main(argv: List[str]) -> int:
     if args.cmd == "run":
         engines = [e.strip() for e in args.engines.split(",") if e.strip()]
         datasets = _resolve_datasets_arg(args.datasets)
-        report = run_benchmark_v2(engine_names=engines, dataset_paths=datasets, label=args.label)
+        engine_opts: Dict[str, Any] = {"ollama_policy": args.ollama_policy}
+        if args.ollama_url:
+            engine_opts["ollama_base_url"] = args.ollama_url
+        if args.ollama_model:
+            engine_opts["ollama_model"] = args.ollama_model
+        if args.ollama_timeout is not None:
+            engine_opts["ollama_timeout"] = args.ollama_timeout
+        if args.ollama_doc_timeout is not None:
+            engine_opts["ollama_doc_timeout"] = args.ollama_doc_timeout
+        report = run_benchmark_v2(
+            engine_names=engines,
+            dataset_paths=datasets,
+            label=args.label,
+            engine_options=engine_opts,
+        )
         _print_summary(report)
         if args.out:
             saved = save_report_immutable(report, Path(args.out))

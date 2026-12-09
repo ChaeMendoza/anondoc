@@ -168,6 +168,8 @@ def evaluate_dataset_v2(
     total_ambiguous_excluded = 0
     total_gt = 0
     total_preserve_spans = 0
+    has_disambiguation_telemetry = False
+    disamb_totals: Dict[str, int] = defaultdict(int)
 
     t_total_start = time.perf_counter()
 
@@ -197,6 +199,17 @@ def evaluate_dataset_v2(
         predictions: List[PIIEntity] = list(detector.detect_entities(detector_input))
         doc_latencies_ms.append((time.perf_counter() - t_doc) * 1000.0)
         total_predictions += len(predictions)
+
+        exec_status = getattr(detector, "last_execution_status", None)
+        if exec_status is not None:
+            d_stats = getattr(exec_status, "disambiguation_stats", None)
+            if isinstance(d_stats, dict) and d_stats:
+                has_disambiguation_telemetry = True
+                for k, v in d_stats.items():
+                    if isinstance(v, (int, float)):
+                        disamb_totals[k] += int(v)
+                if getattr(exec_status, "is_partial", False):
+                    disamb_totals["degraded_docs"] += 1
 
         # Resolve block_index, validate offsets/text, detect duplicates & ambiguous exclusions
         resolved_blocks: List[Optional[int]] = []
@@ -587,6 +600,7 @@ def evaluate_dataset_v2(
             "mem_rss_mb": round(mem_after, 2),
             "mem_delta_mb": round(mem_after - mem_before, 2),
         },
+        "disambiguation_summary": dict(disamb_totals) if has_disambiguation_telemetry else None,
     }
 
     validate_v2_result_integrity(result)
@@ -649,6 +663,10 @@ def aggregate_global_metrics(dataset_results: Dict[str, Dict[str, Any]]) -> Dict
     total_dups = 0
     total_cat_mm = 0
     total_elapsed_ms = 0.0
+    max_mem_rss_mb = 0.0
+    total_mem_delta_mb = 0.0
+    disamb_agg: Dict[str, int] = defaultdict(int)
+    has_disamb_agg = False
 
     for res in dataset_results.values():
         cs = res["corpus_stats"]
@@ -667,6 +685,15 @@ def aggregate_global_metrics(dataset_results: Dict[str, Dict[str, Any]]) -> Dict
         total_dups += res["duplicate_predictions"]["count"]
         total_cat_mm += res["category_mismatches"]["count"]
         total_elapsed_ms += res["performance"]["elapsed_total_ms"]
+        max_mem_rss_mb = max(max_mem_rss_mb, float(res["performance"].get("mem_rss_mb", 0.0)))
+        total_mem_delta_mb += float(res["performance"].get("mem_delta_mb", 0.0))
+
+        ds_disamb = res.get("disambiguation_summary")
+        if isinstance(ds_disamb, dict):
+            has_disamb_agg = True
+            for k, v in ds_disamb.items():
+                if isinstance(v, (int, float)):
+                    disamb_agg[k] += int(v)
 
         for cat, pair in res["by_category"].items():
             for key in ("gt_count", "pred_count", "tp", "fp", "fn"):
@@ -712,5 +739,8 @@ def aggregate_global_metrics(dataset_results: Dict[str, Dict[str, Any]]) -> Dict
         "duplicate_predictions_count": total_dups,
         "category_mismatches_count": total_cat_mm,
         "elapsed_total_ms": round(total_elapsed_ms, 3),
-        "elapsed_avg_per_doc_ms": round(total_elapsed_ms / total_docs, 3) if total_docs > 0 else 0.0,
+        "elapsed_avg_per_doc_ms": round(total_elapsed_ms / total_docs, 3) if total_docs else 0.0,
+        "mem_rss_mb": round(max_mem_rss_mb, 2),
+        "mem_delta_mb": round(total_mem_delta_mb, 2),
+        "disambiguation_summary": dict(disamb_agg) if has_disamb_agg else None,
     }
