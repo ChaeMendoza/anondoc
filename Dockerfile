@@ -20,6 +20,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY anondoc ./anondoc
 
+ENV TMPDIR=/tmp/anondoc
+
 # Usuario sin privilegios; el directorio temporal es privado (0700) y se purga al iniciar y al apagar.
 RUN useradd -m -u 1001 anondocuser \
     && mkdir -p /tmp/anondoc \
