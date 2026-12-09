@@ -112,6 +112,7 @@ def enrich_entities_with_ocr_metadata(
 
     for ent in entities:
         dedup_key = (
+            ent.block_index,
             ent.page_or_section,
             ent.category.value,
             re.sub(r"\s+", " ", ent.original_text).strip().lower(),
@@ -122,7 +123,10 @@ def enrich_entities_with_ocr_metadata(
             continue
         seen_keys.add(dedup_key)
 
-        blk = blocks_by_page.get(str(ent.page_or_section))
+        if ent.block_index is not None and 0 <= ent.block_index < len(blocks):
+            blk = blocks[ent.block_index]
+        else:
+            blk = blocks_by_page.get(str(ent.page_or_section))
         meta = (blk.get("metadata") or {}) if blk else {}
         regions = meta.get("regions") or []
         page_num = meta.get("page_number")
@@ -409,11 +413,16 @@ class DocumentUseCases:
                 job.ocr_summary and job.ocr_summary.get("visual_redaction_blocked")
             )
             base_limits = list(resp.get("limitations", job.limitations))
-            job.analysis_partial = bool(getattr(self.detector, "last_analysis_was_partial", False))
-            job.partial_reason = getattr(self.detector, "last_partial_reason", None) if job.analysis_partial else None
+            exec_status = getattr(self.detector, "last_execution_status", None)
+            if exec_status is not None:
+                job.analysis_partial = bool(exec_status.is_partial)
+                job.partial_reason = exec_status.reason if job.analysis_partial else None
+            else:
+                job.analysis_partial = bool(getattr(self.detector, "last_analysis_was_partial", False))
+                job.partial_reason = getattr(self.detector, "last_partial_reason", None) if job.analysis_partial else None
             if job.analysis_partial:
                 partial_warn = (
-                    "ANÁLISIS PARCIAL: El motor semántico local (GLiNER) no estuvo disponible. "
+                    "ANÁLISIS PARCIAL: El motor semántico local no estuvo disponible. "
                     "La detección se realizó exclusivamente mediante reglas deterministas "
                     "(posibles falsos negativos en nombres propios y datos contextuales)."
                 )

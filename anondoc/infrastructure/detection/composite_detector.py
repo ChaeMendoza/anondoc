@@ -10,12 +10,16 @@ Applies explicit, transparent fusion rules:
 """
 import logging
 import threading
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from anondoc.domain.entities import DetectionConfidence, EntityCategory, PIIEntity
-from anondoc.domain.interfaces import IPIIDetector
+from anondoc.domain.entities import (
+    DetectionConfidence,
+    DetectionExecutionStatus,
+    EntityCategory,
+    PIIEntity,
+)
+from anondoc.domain.interfaces import DetectorBusyError, IPIIDetector
 from anondoc.infrastructure.detection.context_analyzer import ContextAnalyzer
-from anondoc.infrastructure.detection.gliner_detector import GLiNERBusyError
 from anondoc.infrastructure.detection.pii_detector import HybridPIIDetector
 
 ops_log = logging.getLogger("anondoc.ops")
@@ -32,15 +36,30 @@ HARD_DETERMINISTIC_CATEGORIES: Set[EntityCategory] = {
     EntityCategory.BANK_ACCOUNT,
 }
 
+_CONF_SCORES = {
+    DetectionConfidence.HIGH: 3,
+    DetectionConfidence.MEDIUM: 2,
+    DetectionConfidence.LOW: 1,
+}
+
 
 def _spans_overlap(s1: int, e1: int, s2: int, e2: int) -> bool:
     return max(s1, s2) < min(e1, e2)
 
 
+def _merge_sources(*entities: PIIEntity) -> List[str]:
+    merged: List[str] = []
+    for ent in entities:
+        for src in ent.source_engines or ():
+            if src and src not in merged:
+                merged.append(src)
+    return merged
+
+
 class CompositePIIDetector(IPIIDetector):
     """
     Two-layer hybrid detector combining deterministic rules (Layer 1)
-    with local zero-shot semantic span extraction (Layer 2 - GLiNER).
+    with a local semantic detector (Layer 2).
     """
 
     def __init__(
@@ -54,12 +73,36 @@ class CompositePIIDetector(IPIIDetector):
         self._state = threading.local()
 
     @property
+    def _semantic_engine_name(self) -> str:
+        if self.semantic_detector is None:
+            return "semantic"
+        explicit = getattr(self.semantic_detector, "name", None)
+        if isinstance(explicit, str) and explicit.strip():
+            return explicit.strip().lower()
+        cls_name = type(self.semantic_detector).__name__.lower()
+        if "gliner" in cls_name:
+            return "gliner"
+        return "semantic"
+
+    @property
     def is_semantic_available(self) -> bool:
         if self.semantic_detector is None:
             return False
         if hasattr(self.semantic_detector, "is_ready"):
             return bool(self.semantic_detector.is_ready)
         return True
+
+    @property
+    def last_execution_status(self) -> DetectionExecutionStatus:
+        status = getattr(self._state, "status", None)
+        if status is not None:
+            return status
+        return DetectionExecutionStatus(
+            is_partial=False,
+            reason=None,
+            degraded_engines=[],
+            active_engines=["deterministic"],
+        )
 
     @property
     def last_analysis_was_partial(self) -> bool:
@@ -73,6 +116,13 @@ class CompositePIIDetector(IPIIDetector):
     def _mark(self, partial: bool, reason: Optional[str] = None) -> None:
         self._state.partial = partial
         self._state.reason = reason
+        sem_name = self._semantic_engine_name
+        self._state.status = DetectionExecutionStatus(
+            is_partial=partial,
+            reason=reason,
+            degraded_engines=[sem_name] if partial else [],
+            active_engines=["deterministic"] if partial else ["deterministic", sem_name],
+        )
 
     def detect_entities(self, text_blocks: List[Dict[str, Any]]) -> List[PIIEntity]:
         det_entities = self.deterministic_detector.detect_entities(text_blocks)
@@ -86,29 +136,51 @@ class CompositePIIDetector(IPIIDetector):
             sem_entities = self.semantic_detector.detect_entities(text_blocks)
         except Exception as exc:
             security_log.warning("event=semantic_inference_failed error=%s", type(exc).__name__)
-            self._mark(True, "busy" if isinstance(exc, GLiNERBusyError) else "failed")
+            self._mark(True, "busy" if isinstance(exc, DetectorBusyError) else "failed")
             return det_entities
 
         if not sem_entities:
             return det_entities
 
-        # Group by page/section to ensure spatial coordinate integrity
-        blocks_map: Dict[str, List[PIIEntity]] = {}
-        for ent in det_entities:
-            blocks_map.setdefault(ent.page_or_section, []).append(ent)
+        # Index blocks by position so blocks sharing the same page_or_section (e.g. multi-paragraph DOCX cells)
+        # never collide during fusion, while preserving compatibility with stubs that omit block_index.
+        page_to_indices: Dict[str, List[int]] = {}
+        for idx, blk in enumerate(text_blocks):
+            page_to_indices.setdefault(str(blk.get("page_or_section", "1")), []).append(idx)
 
-        sem_map: Dict[str, List[PIIEntity]] = {}
+        def _group_key(ent: PIIEntity) -> Tuple[str, Any]:
+            if ent.block_index is not None and 0 <= ent.block_index < len(text_blocks):
+                return ("idx", ent.block_index)
+            matching = page_to_indices.get(str(ent.page_or_section), ())
+            if len(matching) == 1:
+                return ("idx", matching[0])
+            return ("page", str(ent.page_or_section))
+
+        blocks_map: Dict[Tuple[str, Any], List[PIIEntity]] = {}
+        for ent in det_entities:
+            blocks_map.setdefault(_group_key(ent), []).append(ent)
+
+        sem_map: Dict[Tuple[str, Any], List[PIIEntity]] = {}
         for ent in sem_entities:
-            sem_map.setdefault(ent.page_or_section, []).append(ent)
+            sem_map.setdefault(_group_key(ent), []).append(ent)
 
         all_merged: List[PIIEntity] = []
-        all_pages = set(blocks_map.keys()) | set(sem_map.keys())
+        all_keys = list(dict.fromkeys(list(blocks_map.keys()) + list(sem_map.keys())))
 
-        for page in all_pages:
-            det_list = blocks_map.get(page, [])
-            sem_list = sem_map.get(page, [])
-            merged_page = self._merge_page_entities(det_list, sem_list)
-            all_merged.extend(merged_page)
+        for key in all_keys:
+            det_list = blocks_map.get(key, [])
+            sem_list = sem_map.get(key, [])
+            if key[0] == "idx":
+                block_text: Optional[str] = text_blocks[key[1]].get("text", "")
+            else:
+                matching = page_to_indices.get(key[1], ())
+                block_text = text_blocks[matching[0]].get("text", "") if len(matching) == 1 else None
+            merged_block = self._merge_page_entities(det_list, sem_list, block_text=block_text)
+            if key[0] == "idx":
+                for ent in merged_block:
+                    if ent.block_index is None:
+                        ent.block_index = key[1]
+            all_merged.extend(merged_block)
 
         return all_merged
 
@@ -116,13 +188,15 @@ class CompositePIIDetector(IPIIDetector):
         self,
         det_entities: List[PIIEntity],
         sem_entities: List[PIIEntity],
+        block_text: Optional[str] = None,
     ) -> List[PIIEntity]:
         """
         Applies explicit fusion rules:
         - Rule 1: High-confidence hard deterministic entities are authoritative.
         - Rule 2: Suppress greedy PHONE regex matches that overlap with valid cards, cédulas, or accounts.
         - Rule 3: Suppress semantic entities that overlap with valid hard deterministic entities.
-        - Rule 4: Match and subsume overlapping entities of the same category (union span, HIGH confidence).
+        - Rule 4: Match and subsume overlapping entities of the same category (union span, HIGH confidence,
+                  with original_text and context recomputed from block_text).
         - Rule 5: Resolve category conflicts (hard deterministic > soft semantic; higher confidence wins).
         - Rule 6: Unconfirmed detections from BOTH layers are RETAINED (no silent data loss).
         """
@@ -183,45 +257,56 @@ class CompositePIIDetector(IPIIDetector):
                 final_entities.append(det)
                 continue
 
-            # Found one or more overlapping semantic entities
-            # Handle primary overlap
-            best_sem = overlapping_sems[0]
-            matched_sem_ids.add(best_sem.id)
+            same_cat_sems = [s for s in overlapping_sems if s.category == det.category]
+            if same_cat_sems:
+                # Rule 4: Same category -> Subsume to union span across all overlapping semantic hits
+                # and elevate to HIGH confidence.
+                same_cat_sems.sort(
+                    key=lambda s: (_CONF_SCORES[s.confidence], s.end_char - s.start_char),
+                    reverse=True,
+                )
+                best_sem = same_cat_sems[0]
+                new_start, new_end = det.start_char, det.end_char
+                for sem in same_cat_sems:
+                    matched_sem_ids.add(sem.id)
+                    sem_start, sem_end = sem.start_char, sem.end_char
+                    if det.category == EntityCategory.PERSON:
+                        # Never absorb an administrative header ("Firmado Digitalmente por") into a person span.
+                        inner = ContextAnalyzer.refine_person_span(sem.original_text, 0, len(sem.original_text))
+                        if inner is None:
+                            sem_start, sem_end = det.start_char, det.end_char
+                        else:
+                            sem_start = sem.start_char + inner[0]
+                            sem_end = sem.start_char + inner[1]
+                    new_start = min(new_start, sem_start)
+                    new_end = max(new_end, sem_end)
 
-            if det.category == best_sem.category:
-                # Rule 4: Same category -> Subsume to union span and elevate to HIGH confidence
-                sem_start, sem_end = best_sem.start_char, best_sem.end_char
-                if det.category == EntityCategory.PERSON:
-                    # Never absorb an administrative header ("Firmado Digitalmente por") into a person span.
-                    inner = ContextAnalyzer.refine_person_span(best_sem.original_text, 0, len(best_sem.original_text))
-                    if inner is None:
-                        sem_start, sem_end = det.start_char, det.end_char
-                    else:
-                        sem_start = best_sem.start_char + inner[0]
-                        sem_end = best_sem.start_char + inner[1]
-                new_start = min(det.start_char, sem_start)
-                new_end = max(det.end_char, sem_end)
                 det.start_char = new_start
                 det.end_char = new_end
+                if block_text is not None and 0 <= new_start < new_end <= len(block_text):
+                    det.original_text = block_text[new_start:new_end]
+                    det.context = ContextAnalyzer.extract_window(block_text, new_start, new_end)
                 det.confidence = DetectionConfidence.HIGH
+                det.source_engines = _merge_sources(det, *same_cat_sems)
                 det.validation_details = (
                     f"Confirmación dual y span ampliado: Reglas deterministas + {best_sem.validation_details}"
                 )
                 final_entities.append(det)
             else:
                 # Rule 5: Category conflict on overlapping span
+                overlapping_sems.sort(
+                    key=lambda s: (_CONF_SCORES[s.confidence], s.end_char - s.start_char),
+                    reverse=True,
+                )
+                best_sem = overlapping_sems[0]
+                matched_sem_ids.add(best_sem.id)
                 if det.category in HARD_DETERMINISTIC_CATEGORIES and det.confidence == DetectionConfidence.HIGH:
                     # Hard deterministic takes precedence
                     final_entities.append(det)
                 else:
                     # Soft category conflict (e.g. PERSON vs ADDRESS)
                     # Compare confidence levels
-                    conf_scores = {
-                        DetectionConfidence.HIGH: 3,
-                        DetectionConfidence.MEDIUM: 2,
-                        DetectionConfidence.LOW: 1
-                    }
-                    if conf_scores[best_sem.confidence] > conf_scores[det.confidence]:
+                    if _CONF_SCORES[best_sem.confidence] > _CONF_SCORES[det.confidence]:
                         final_entities.append(best_sem)
                     else:
                         # Deterministic has equal or higher confidence; retain deterministic
@@ -231,7 +316,7 @@ class CompositePIIDetector(IPIIDetector):
                         )
                         final_entities.append(det)
 
-        # Rule 6B: Unconfirmed semantic entities (detected by GLiNER but missed by regex)
+        # Rule 6B: Unconfirmed semantic entities (detected by semantic layer but missed by regex)
         for sem in valid_sem:
             if sem.id not in matched_sem_ids:
                 # Check it doesn't collide with any already accepted entity

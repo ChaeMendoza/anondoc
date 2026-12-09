@@ -18,7 +18,7 @@ class HybridPIIDetector(IPIIDetector):
     def detect_entities(self, text_blocks: List[Dict[str, Any]]) -> List[PIIEntity]:
         all_entities: List[PIIEntity] = []
 
-        for block in text_blocks:
+        for block_idx, block in enumerate(text_blocks):
             text = block.get("text", "")
             page_or_section = str(block.get("page_or_section", "1"))
             if not text.strip():
@@ -315,6 +315,10 @@ class HybridPIIDetector(IPIIDetector):
 
             # Resolver colisiones y solapamientos dentro del bloque
             deduped = self._resolve_overlaps(block_entities)
+            for ent in deduped:
+                ent.block_index = block_idx
+                if not ent.source_engines:
+                    ent.source_engines = ["deterministic"]
             all_entities.extend(deduped)
 
         return all_entities

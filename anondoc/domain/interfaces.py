@@ -54,6 +54,14 @@ class IDocumentExtractor(ABC):
         """
         pass
 
+class DetectorBusyError(RuntimeError):
+    """Raised when an optional local detector is busy and rejects concurrent admission."""
+
+
+class DetectorInferenceError(RuntimeError):
+    """Raised when an optional local detector fails during inference (never contains document content)."""
+
+
 class IPIIDetector(ABC):
     @abstractmethod
     def detect_entities(self, text_blocks: List[Dict[str, Any]]) -> List[PIIEntity]:

@@ -182,6 +182,14 @@ class PageOCRReport:
         }
 
 @dataclass
+class DetectionExecutionStatus:
+    """Provider-agnostic execution summary for multi-layer PII detection."""
+    is_partial: bool = False
+    reason: Optional[str] = None
+    degraded_engines: List[str] = field(default_factory=list)
+    active_engines: List[str] = field(default_factory=list)
+
+@dataclass
 class PIIEntity:
     """Represents a single detected or manual personal identification item."""
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
@@ -200,6 +208,8 @@ class PIIEntity:
     ocr_confidence: Optional[float] = None
     bounding_boxes: List[Dict[str, Any]] = field(default_factory=list)
     requires_manual_review: bool = False
+    block_index: Optional[int] = None
+    source_engines: List[str] = field(default_factory=list)
 
 @dataclass
 class DocumentJob:
