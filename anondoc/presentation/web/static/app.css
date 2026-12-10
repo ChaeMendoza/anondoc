@@ -219,10 +219,62 @@ body {
 }
 
 .progress-text {
-  margin-top: 0.6rem;
   font-size: 0.85rem;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   text-align: center;
+}
+
+.progress-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.65rem;
+}
+
+.progress-elapsed {
+  margin-top: 0.3rem;
+  font-size: 0.78rem;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.progress-hint {
+  margin-top: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--info);
+  text-align: center;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(96, 165, 250, 0.25);
+  border-top-color: #60a5fa;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: anondoc-spin 0.85s linear infinite;
+}
+
+@keyframes anondoc-spin {
+  to { transform: rotate(360deg); }
+}
+
+.review-progress {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
 }
 
 /* Features Grid */
