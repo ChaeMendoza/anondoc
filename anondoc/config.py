@@ -11,6 +11,30 @@ def _env_int(name: str, default: int) -> int:
     return int(os.getenv(name, str(default)))
 
 
+def _env_int_clamped(name: str, default: int, lo: int, hi: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return default
+    return max(lo, min(hi, val))
+
+
+def _env_float_clamped(name: str, default: float, lo: float, hi: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return default
+    if val != val:  # NaN guard
+        return default
+    return max(lo, min(hi, val))
+
+
 def _env_list(name: str) -> List[str]:
     return [v.strip() for v in os.getenv(name, "").split(",") if v.strip()]
 
@@ -71,12 +95,12 @@ class AppConfig:
         or os.getenv("OLLAMA_MODEL")
         or ""
     ).strip()
-    OLLAMA_TIMEOUT_SECONDS: float = float(os.getenv("ANONDOC_OLLAMA_TIMEOUT", "15.0"))
-    OLLAMA_DOC_TIMEOUT_SECONDS: float = float(os.getenv("ANONDOC_OLLAMA_DOC_TIMEOUT", "60.0"))
-    OLLAMA_CONNECT_TIMEOUT_SECONDS: float = float(os.getenv("ANONDOC_OLLAMA_CONNECT_TIMEOUT", "2.0"))
-    OLLAMA_MAX_CONCURRENCY: int = _env_int("ANONDOC_OLLAMA_MAX_CONCURRENCY", 1)
-    OLLAMA_MAX_CANDIDATES_PER_DOC: int = _env_int("ANONDOC_OLLAMA_MAX_CANDIDATES", 25)
-    OLLAMA_CONTEXT_WINDOW_CHARS: int = _env_int("ANONDOC_OLLAMA_CONTEXT_WINDOW", 180)
+    OLLAMA_TIMEOUT_SECONDS: float = _env_float_clamped("ANONDOC_OLLAMA_TIMEOUT", 15.0, 0.5, 120.0)
+    OLLAMA_DOC_TIMEOUT_SECONDS: float = _env_float_clamped("ANONDOC_OLLAMA_DOC_TIMEOUT", 60.0, 1.0, 300.0)
+    OLLAMA_CONNECT_TIMEOUT_SECONDS: float = _env_float_clamped("ANONDOC_OLLAMA_CONNECT_TIMEOUT", 2.0, 0.2, 15.0)
+    OLLAMA_MAX_CONCURRENCY: int = _env_int_clamped("ANONDOC_OLLAMA_MAX_CONCURRENCY", 1, 1, 4)
+    OLLAMA_MAX_CANDIDATES_PER_DOC: int = _env_int_clamped("ANONDOC_OLLAMA_MAX_CANDIDATES", 25, 1, 100)
+    OLLAMA_CONTEXT_WINDOW_CHARS: int = _env_int_clamped("ANONDOC_OLLAMA_CONTEXT_WINDOW", 180, 40, 500)
     OLLAMA_ALLOW_INTERNAL_HOST: bool = os.getenv("ANONDOC_OLLAMA_ALLOW_INTERNAL_HOST", "False").lower() in ("true", "1", "yes")
     # Disambiguation policy action on authorized LOW/MEDIUM NON_PERSONAL verdicts: 'deselect' | 'filter' | 'advisory'
     OLLAMA_DISAMBIGUATION_POLICY: str = os.getenv("ANONDOC_OLLAMA_POLICY", "deselect").strip().lower() or "deselect"

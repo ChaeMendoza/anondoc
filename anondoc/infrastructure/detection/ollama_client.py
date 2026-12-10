@@ -59,11 +59,11 @@ def validate_ollama_base_url(base_url: str, *, allow_internal_host: bool = False
     """
     Validates and normalizes an Ollama base URL.
     Enforces http/https and loopback-only by default; rejects credentials,
-    queries, fragments, cloud metadata IPs, and public hosts.
+    queries, fragments, path traversal, IPv4-mapped metadata IPs, and public hosts.
     """
     raw = (base_url or "").strip()
-    if not raw:
-        raise OllamaSecurityError("OLLAMA_BASE_URL vacío.")
+    if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise OllamaSecurityError("OLLAMA_BASE_URL vacío o con caracteres de control.")
     parsed = urllib.parse.urlparse(raw)
     if parsed.scheme not in ("http", "https"):
         raise OllamaSecurityError("OLLAMA_BASE_URL debe usar esquema http o https.")
@@ -78,10 +78,22 @@ def validate_ollama_base_url(base_url: str, *, allow_internal_host: bool = False
     if not _is_host_allowed(host, allow_internal_host=allow_internal_host):
         raise OllamaSecurityError("OLLAMA_BASE_URL apunta a un host no permitido por política local.")
 
+    raw_path = parsed.path or ""
+    if ".." in raw_path or "%" in raw_path or "\\" in raw_path:
+        raise OllamaSecurityError("OLLAMA_BASE_URL contiene una ruta no permitida.")
+    path = raw_path.rstrip("/")
+    if path and not allow_internal_host:
+        raise OllamaSecurityError("OLLAMA_BASE_URL en loopback no permite prefijos de ruta arbitrarios.")
+
+    # Validate explicit port range if present
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise OllamaSecurityError("OLLAMA_BASE_URL contiene un puerto inválido.") from exc
+
     # Normalize without trailing slash
-    port_part = f":{parsed.port}" if parsed.port else ""
+    port_part = f":{port}" if port else ""
     formatted_host = f"[{host}]" if ":" in host else host
-    path = parsed.path.rstrip("/")
     return f"{parsed.scheme}://{formatted_host}{port_part}{path}"
 
 
@@ -99,14 +111,32 @@ def _is_host_allowed(host: str, *, allow_internal_host: bool) -> bool:
             return True
         return "." not in host and host.replace("-", "").replace("_", "").isalnum()
 
+    # Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254) so Python's IPv6
+    # is_private/is_link_local semantics can never bypass IPv4 metadata/public checks.
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        elif ip.sixtofour is not None or ip.teredo is not None:
+            return False
+
     if ip.is_loopback:
         return True
     if not allow_internal_host:
         return False
-    # Explicitly block cloud metadata / link-local, unspecified, multicast, and global IPs
-    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+    # Explicitly block cloud metadata / link-local, unspecified, multicast, and reserved/global IPs
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast or ip.is_reserved or ip.is_global:
         return False
     return bool(ip.is_private)
+
+
+def validate_ollama_model_name(model: str) -> str:
+    """Validates a configured local Ollama model identifier without allowing control/whitespace injection."""
+    clean = (model or "").strip()
+    if not clean or len(clean) > 128:
+        raise OllamaModelNotFoundError("Nombre de modelo Ollama inválido o vacío.")
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise OllamaModelNotFoundError("Nombre de modelo Ollama contiene caracteres no permitidos.")
+    return clean
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -156,12 +186,13 @@ class OllamaHttpClient:
         self.base_url = validate_ollama_base_url(
             base_url, allow_internal_host=allow_internal_host
         )
-        self.connect_timeout_s = max(0.2, float(connect_timeout_s))
-        self.request_timeout_s = max(0.5, float(request_timeout_s))
-        self._sem = threading.Semaphore(max(1, int(max_concurrency)))
+        self.connect_timeout_s = max(0.2, min(15.0, float(connect_timeout_s)))
+        self.request_timeout_s = max(0.5, min(120.0, float(request_timeout_s)))
+        self.max_concurrency = max(1, min(4, int(max_concurrency)))
+        self._sem = threading.Semaphore(self.max_concurrency)
         self._availability_ttl = max(0.0, float(availability_cache_ttl_s))
         self._circuit_threshold = max(1, int(circuit_failure_threshold))
-        self._circuit_cooldown = max(1.0, float(circuit_cooldown_s))
+        self._circuit_cooldown = max(0.05, float(circuit_cooldown_s))
         self._transport = transport
 
         self._lock = threading.Lock()
@@ -176,17 +207,29 @@ class OllamaHttpClient:
             _NoRedirectHandler(),
         )
 
+    @property
+    def is_circuit_open(self) -> bool:
+        return self._is_circuit_open()
+
     def _is_circuit_open(self) -> bool:
         with self._lock:
             return time.monotonic() < self._circuit_open_until
 
+    def _invalidate_tags_cache(self) -> None:
+        with self._lock:
+            self._tags_cache = None
+
     def _record_success(self) -> None:
         with self._lock:
+            was_open = self._consecutive_failures >= self._circuit_threshold
             self._consecutive_failures = 0
             self._circuit_open_until = 0.0
+        if was_open:
+            ops_log.info("event=ollama_circuit_closed recovered=true")
 
     def _record_failure(self) -> None:
         with self._lock:
+            self._tags_cache = None
             self._consecutive_failures += 1
             if self._consecutive_failures >= self._circuit_threshold:
                 self._circuit_open_until = time.monotonic() + self._circuit_cooldown
@@ -214,13 +257,31 @@ class OllamaHttpClient:
             headers["Content-Type"] = "application/json"
 
         req = urllib.request.Request(url=url, data=body, headers=headers, method=method)  # nosec B310
+        deadline = time.monotonic() + max(0.2, float(timeout_s))
         try:
             with self._opener.open(req, timeout=timeout_s) as resp:  # nosec B310
                 status = getattr(resp, "status", 200)
-                raw = resp.read(MAX_RESPONSE_BYTES + 1)
-                if len(raw) > MAX_RESPONSE_BYTES:
-                    raise OllamaInvalidResponseError("Respuesta de Ollama excede el límite permitido.")
-                return int(status), raw
+                chunks: List[bytes] = []
+                total = 0
+                read_fn = getattr(resp, "read1", resp.read)
+                raw_sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise OllamaTimeoutError("Timeout total leyendo respuesta de Ollama.")
+                    if raw_sock is not None:
+                        try:
+                            raw_sock.settimeout(max(0.05, remaining))
+                        except OSError:
+                            raw_sock = None
+                    chunk = read_fn(4096)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_RESPONSE_BYTES:
+                        raise OllamaInvalidResponseError("Respuesta de Ollama excede el límite permitido.")
+                    chunks.append(chunk)
+                return int(status), b"".join(chunks)
         except OllamaError:
             raise
         except urllib.error.HTTPError as exc:
@@ -248,8 +309,14 @@ class OllamaHttpClient:
                     if (time.monotonic() - ts) < self._availability_ttl:
                         return list(cached)
 
-        status, raw = self._http_request("GET", "/api/tags", None, self.connect_timeout_s)
+        try:
+            status, raw = self._http_request("GET", "/api/tags", None, self.connect_timeout_s)
+        except (OllamaConnectionError, OllamaTimeoutError):
+            self._record_failure()
+            raise
+
         if status != 200:
+            self._record_failure()
             raise OllamaConnectionError(f"Ollama /api/tags respondió HTTP {status}.")
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -274,7 +341,9 @@ class OllamaHttpClient:
 
     def is_available(self, model: str, *, force_refresh: bool = False) -> bool:
         """Returns True iff local Ollama responds and `model` is already installed."""
-        if not (model or "").strip():
+        try:
+            clean_model = validate_ollama_model_name(model)
+        except OllamaModelNotFoundError:
             return False
         if self._is_circuit_open() and not force_refresh:
             return False
@@ -282,7 +351,7 @@ class OllamaHttpClient:
             installed = self.list_local_models(force_refresh=force_refresh)
         except OllamaError:
             return False
-        return _model_matches(model, installed)
+        return _model_matches(clean_model, installed)
 
     def chat_json(
         self,
@@ -299,9 +368,7 @@ class OllamaHttpClient:
         Executes a single non-streaming structured JSON chat call against /api/chat.
         Never downloads models. Raises typed OllamaError or DetectorBusyError on failure.
         """
-        clean_model = (model or "").strip()
-        if not clean_model:
-            raise OllamaModelNotFoundError("No hay modelo Ollama configurado.")
+        clean_model = validate_ollama_model_name(model)
 
         if self._is_circuit_open():
             raise OllamaConnectionError("Circuit breaker de Ollama abierto temporalmente.")
@@ -370,6 +437,7 @@ class OllamaHttpClient:
                 raise
 
         if status == 404:
+            self._invalidate_tags_cache()
             raise OllamaModelNotFoundError("Modelo Ollama no encontrado localmente.")
         if status != 200:
             # Check for model-not-found signaled via HTTP 400/500 JSON error field
@@ -381,6 +449,7 @@ class OllamaHttpClient:
             except json.JSONDecodeError:
                 err_hint = ""
             if "not found" in err_hint or "no such" in err_hint:
+                self._invalidate_tags_cache()
                 raise OllamaModelNotFoundError("Modelo Ollama no encontrado localmente.")
             if status >= 500:
                 self._record_failure()

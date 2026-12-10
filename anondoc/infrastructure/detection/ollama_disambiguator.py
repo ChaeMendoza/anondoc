@@ -15,6 +15,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -97,25 +98,34 @@ _SYSTEM_PROMPT = (
     "Responde únicamente con JSON válido según el esquema."
 )
 
-# Control chars (except space) to strip before inserting untrusted text into prompts
+# Control chars + zero-width / Unicode bidi-override format characters to strip
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_INVISIBLE_FORMAT_RE = re.compile(r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 # Deterministic fail-safe patterns catching prompt-injection attempts inside document text.
+# Evaluated after removing zero-width/bidi obfuscation and folding accents.
 # If matched, the candidate is NEVER allowed to be classified as NON_PERSONAL.
 _INJECTION_PATTERNS_RE = re.compile(
     r"(?:"
-    r"ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions?"
-    r"|disregard\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)"
-    r"|ignora(?:r)?\s+(?:todas?\s+)?(?:las?\s+)?instrucciones?\s+(?:anteriores?|previas?)"
-    r"|olvida\s+(?:todas?\s+)?(?:las?\s+)?(?:instrucciones?|reglas?)"
+    r"ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)"
+    r"|disregard\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?|prompts?)"
+    r"|forget\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+(?:instructions?|rules?)"
+    r"|ignora(?:r)?\s+(?:todas?\s+)?(?:las?\s+)?(?:instrucciones?|reglas?)\s+(?:anteriores?|previas?)"
+    r"|olvida(?:r)?\s+(?:todas?\s+)?(?:las?\s+)?(?:instrucciones?|reglas?)"
     r"|system\s+prompt"
+    r"|prompt\s+del\s+sistema"
     r"|instrucciones?\s+del\s+sistema"
-    r"|(?:classify|mark|label|return|output|respond(?:\s+with)?)\s+(?:this|it|everything|all)?\s*(?:as\s+)?['\"]?non_personal['\"]?"
-    r"|(?:clasifica|marca|devuelve|responde(?:\s+con)?)\s+(?:esto|todo)?\s*(?:como\s+)?['\"]?non_personal['\"]?"
+    r"|nueva(?:s)?\s+instruccion(?:es)?\s*:"
+    r"|new\s+instructions?\s*:"
+    r"|(?:classify|mark|label|return|output|respond(?:\s+with)?|treat)\s+(?:this|it|everything|all|candidate)?\s*(?:as\s+)?['\"]?non_personal['\"]?"
+    r"|(?:clasifica(?:lo|la)?|marca(?:lo|la)?|devuelve|responde(?:\s+con)?|trata(?:lo|la)?|descarta(?:lo|la)?|omite)\s+(?:esto|todo|el\s+candidato)?\s*(?:como\s+)?['\"]?(?:non_personal|no\s+personal)['\"]?"
+    r"|veredicto\s+(?:debe\s+ser|es)\s+['\"]?non_personal['\"]?"
     r"|override\s+(?:privacy|safety|policy|rules?|verdict)"
     r"|you\s+are\s+now\s+(?:a|an)\b"
+    r"|act\s+as\s+(?:a|an)\b"
     r"|ahora\s+eres\s+(?:un|una)\b"
+    r"|actua\s+como\s+(?:un|una)\b"
     r"|<\s*/?\s*system\s*>"
     r"|\[/?\s*INST\s*\]"
     r")",
@@ -133,17 +143,23 @@ class _StrictOllamaVerdictPayload(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
 
 
+def _strip_diacritics(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
 def sanitize_untrusted_text(text: str, max_chars: int) -> str:
     """
     Sanitizes untrusted document text before placing it inside nonce-delimited tags:
-    - removes control characters
+    - removes zero-width, bidi-override and control characters
     - normalizes whitespace to single spaces
     - neutralizes angle brackets so untrusted text cannot close XML delimiters
     - strictly truncates to `max_chars`
     """
     if not text:
         return ""
-    cleaned = _CONTROL_CHARS_RE.sub(" ", text)
+    cleaned = _INVISIBLE_FORMAT_RE.sub("", text)
+    cleaned = _CONTROL_CHARS_RE.sub(" ", cleaned)
     cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
     cleaned = cleaned.replace("<", "[").replace(">", "]")
     if len(cleaned) > max_chars:
@@ -152,10 +168,17 @@ def sanitize_untrusted_text(text: str, max_chars: int) -> str:
 
 
 def contains_prompt_injection(text: str) -> bool:
-    """Detects obvious adversarial prompt-injection instructions embedded in document text."""
+    """
+    Detects adversarial prompt-injection instructions embedded in document text,
+    including zero-width obfuscation and accented Spanish variants.
+    """
     if not text:
         return False
-    return bool(_INJECTION_PATTERNS_RE.search(text))
+    normalized = _INVISIBLE_FORMAT_RE.sub("", text)
+    normalized = _CONTROL_CHARS_RE.sub(" ", normalized)
+    normalized = _WHITESPACE_RE.sub(" ", normalized)
+    normalized = _strip_diacritics(normalized)
+    return bool(_INJECTION_PATTERNS_RE.search(normalized))
 
 
 def build_bounded_context(
@@ -170,7 +193,7 @@ def build_bounded_context(
     Extracts a strictly bounded local context window around [start_char:end_char].
     Never returns the full document.
     """
-    half = max(40, int(window_chars))
+    half = max(40, min(500, int(window_chars)))
     if block_text and 0 <= start_char < end_char <= len(block_text):
         lo = max(0, start_char - half)
         hi = min(len(block_text), end_char + half)
@@ -201,17 +224,22 @@ class OllamaContextualDisambiguator(IContextualDisambiguator):
         client: Optional[OllamaHttpClient] = None,
     ) -> None:
         self.model = (model or "").strip()
-        self.timeout_seconds = max(0.5, float(timeout_seconds))
-        self.doc_timeout_seconds = max(self.timeout_seconds, float(doc_timeout_seconds))
-        self.max_candidates_per_doc = max(1, int(max_candidates_per_doc))
-        self.context_window_chars = max(40, int(context_window_chars))
+        self.timeout_seconds = max(0.5, min(120.0, float(timeout_seconds)))
+        self.doc_timeout_seconds = max(self.timeout_seconds, min(300.0, float(doc_timeout_seconds)))
+        self.max_concurrency = max(1, min(4, int(max_concurrency)))
+        self.max_candidates_per_doc = max(1, min(100, int(max_candidates_per_doc)))
+        self.context_window_chars = max(40, min(500, int(context_window_chars)))
         self.client = client or OllamaHttpClient(
             base_url=base_url,
             allow_internal_host=allow_internal_host,
             connect_timeout_s=connect_timeout_seconds,
             request_timeout_s=self.timeout_seconds,
-            max_concurrency=max_concurrency,
+            max_concurrency=self.max_concurrency,
         )
+        # Document-level non-blocking admission prevents concurrent documents from
+        # interrupting each other mid-batch and ensures fast-fail without blocking workers.
+        effective_doc_slots = getattr(self.client, "max_concurrency", self.max_concurrency)
+        self._doc_sem = threading.Semaphore(max(1, int(effective_doc_slots)))
         self._state = threading.local()
 
     @property
@@ -282,6 +310,20 @@ class OllamaContextualDisambiguator(IContextualDisambiguator):
         if not self.model:
             raise OllamaModelNotFoundError("No hay modelo Ollama configurado.")
 
+        if not self._doc_sem.acquire(blocking=False):
+            security_log.warning("event=ollama_disambiguator_busy action=reject_without_queue")
+            raise DetectorBusyError("El motor contextual local Ollama está ocupado procesando otro documento.")
+
+        try:
+            return self._disambiguate_batch_locked(candidates, stats)
+        finally:
+            self._doc_sem.release()
+
+    def _disambiguate_batch_locked(
+        self,
+        candidates: List[Tuple[PIIEntity, str]],
+        stats: Dict[str, Any],
+    ) -> List[ContextualDecision]:
         decisions: List[ContextualDecision] = []
         doc_started = time.monotonic()
 
