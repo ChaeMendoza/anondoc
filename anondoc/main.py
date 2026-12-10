@@ -52,6 +52,19 @@ async def lifespan(app: FastAPI):
     AppConfig.ensure_directories()
     # Jobs live in memory only, so anything left on disk from a previous run is an orphan.
     use_cases.storage.purge_expired_jobs(0)
+    if AppConfig.ENABLE_OLLAMA:
+        disamb = getattr(use_cases.detector, "disambiguator", None)
+        if disamb is None:
+            log.warning("startup_ollama_check status=disabled_or_rejected mode=fallback_active")
+        else:
+            try:
+                available = await asyncio.to_thread(disamb.is_available)
+                if available:
+                    log.info("startup_ollama_check status=available")
+                else:
+                    log.warning("startup_ollama_check status=unavailable mode=fallback_active")
+            except Exception as exc:  # noqa: BLE001 - optional service must never block startup
+                log.warning("startup_ollama_check status=error error=%s mode=fallback_active", type(exc).__name__)
     task = asyncio.create_task(_purge_loop())
     yield
     task.cancel()

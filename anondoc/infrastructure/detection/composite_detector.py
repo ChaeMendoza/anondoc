@@ -296,7 +296,17 @@ class CompositePIIDetector(IPIIDetector):
             return entities, {}, None
         disamb_name = self._disambiguator_name
 
-        if not self.disambiguator.is_available():
+        try:
+            available = bool(self.disambiguator.is_available())
+        except Exception as exc:
+            security_log.warning(
+                "event=contextual_availability_check_failed engine=%s error=%s",
+                disamb_name,
+                type(exc).__name__,
+            )
+            return entities, {"total_candidates": len(entities), "evaluated": 0, "errors": 1}, "unavailable"
+
+        if not available:
             return entities, {"total_candidates": len(entities), "evaluated": 0}, "unavailable"
 
         # Map pages -> block indices for bounded context lookup
@@ -390,9 +400,8 @@ class CompositePIIDetector(IPIIDetector):
                     stats.get("injection_guarded", 0), int(call_stats["injection_guarded"])
                 )
             attempted = int(call_stats.get("attempted", 0))
-            succeeded = int(call_stats.get("succeeded", 0))
             errors = int(call_stats.get("errors", 0))
-            if attempted > 0 and succeeded == 0 and errors >= attempted:
+            if attempted > 0 and errors > 0:
                 degraded_reason = "failed"
 
         return effective_entities, stats, degraded_reason

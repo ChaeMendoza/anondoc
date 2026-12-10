@@ -77,6 +77,8 @@ class AnalysisResponseDTO(BaseModel):
     limitations: List[str] = Field(default_factory=list)
     analysis_partial: bool = False
     partial_reason: Optional[str] = None
+    active_engines: List[str] = Field(default_factory=list)
+    degraded_engines: List[str] = Field(default_factory=list)
     ocr_summary: Optional[OCRDocumentSummaryDTO] = None
     visual_redaction_blocked: bool = False
     requires_visual_redaction: bool = False
@@ -121,4 +123,5 @@ class HealthResponseDTO(BaseModel):
     max_file_size_bytes: int = 0
     allowed_extensions: List[str] = Field(default_factory=list)
     semantic_engine_enabled: bool = False
+    ollama_enabled: bool = False
     ocr_enabled: bool = False
