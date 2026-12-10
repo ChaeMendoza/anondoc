@@ -21,9 +21,12 @@ class DetectionPatterns:
         r"\b(?:4[0-9]{12}(?:[0-9]{3})?|5[1-5][0-9]{14}|3[47][0-9]{13}|3(?:0[0-5]|[68][0-9])[0-9]{11}|6(?:011|5[0-9]{2})[0-9]{12}|(?:2131|1800|35\d{3})\d{11}|(?:[0-9]{4}[-\s]){3}[0-9]{4})\b"
     )
 
-    # 5. Teléfonos (Móviles y Fijos Ecuador y formatos internacionales)
+    # 5. Teléfonos (Móviles y Fijos Ecuador y formatos internacionales, preservando prefijo '+')
     PHONE_REGEX = re.compile(
-        r"(?:(?:\+?593\s?|0)(?:9\d{8}|[2-7]\d{7})|\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,4}\b)"
+        r"(?<!\d)(?:\+593[\s.-]?(?:9\d(?:[\s.-]?\d){7}|[2-7](?:[\s.-]?\d){6,7})|"
+        r"0(?:9\d(?:[\s.-]?\d){7}|[2-7](?:[\s.-]?\d){6,7})|"
+        r"\+\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,3}|"
+        r"\(?\d{2,4}\)?[-.\s]?\d{3,4}[-.\s]?\d{3,4})(?!\d)"
     )
 
     # 6. Direcciones IPv4
@@ -38,37 +41,52 @@ class DetectionPatterns:
 
     # 8. Pasaportes con contexto
     PASSPORT_REGEX = re.compile(
-        r"(?i)(?:pasaporte|passport|nro\.?\s*pasaporte)[\s\:\#]*([A-Z0-9]{6,10})\b"
+        r"(?i)(?:pasaporte(?:\s+(?:nro\.?|no\.?|n[úu]mero))?|passport|nro\.?\s*pasaporte)[\s\:\#]*([A-Z0-9]{6,10})\b"
     )
 
-    # 9. Nombres de usuario
+    # 9. Nombres de usuario (endurecido: evita falsos positivos con prosa común como "el usuario Juan")
     USERNAME_REGEX = re.compile(
-        r"(?i)(?:username|usuario|user|alias)[\s\:\=]+([A-Za-z0-9_.]{3,30})\b|(?<=\s)@([A-Za-z0-9_.]{3,30})\b"
+        r"\b(?:username|user\s*name|login|alias)[\s\:\=]+@?([A-Za-z0-9_][A-Za-z0-9_.]{2,29})\b"
+        r"|\busuario[ \t]*[\:\=][ \t]*@?([A-Za-z0-9_][A-Za-z0-9_.]{2,29})\b"
+        r"|(?<![A-Za-z0-9._%+-])@([A-Za-z0-9_][A-Za-z0-9_.]{2,29})\b",
+        re.IGNORECASE,
     )
 
     # 10. Cuentas bancarias con contexto
     BANK_ACCOUNT_REGEX = re.compile(
-        r"(?i)(?:cuenta|cta\.?|nro\.?\s*cuenta|iban)[\s\:\#]*(?:ahorros?|corriente)?[\s\:\#]*([0-9]{8,24})\b"
+        r"(?i)(?:cuenta|cta\.?|nro\.?\s*cuenta|iban)[\s\:\#]*(?:de\s+)?(?:ahorros?|corriente|bancaria)?[\s\:\#]*([0-9]{8,24})\b"
     )
 
     # 11. Fechas de nacimiento con contexto
     DATE_OF_BIRTH_REGEX = re.compile(
-        r"(?i)(?:fecha\s+de\s+nacimiento|f\.?\s*nacimiento|nacido\s+el|naci[oó]\s+el)[\s\:\#]*([0-3]?[0-9][\/\-\.][0-1]?[0-9][\/\-\.][1-2][0-9]{3})\b"
+        r"(?i)(?:fecha\s+de\s+nacimiento|f\.?\s*nacimiento|nacid[oa]\s+el|naci[oó]\s+el)[\s\:\#]*([0-3]?[0-9][\/\-\.][0-1]?[0-9][\/\-\.][1-2][0-9]{3})\b"
     )
 
-    # 12. Direcciones Físicas con contexto de calle/av
+    # 12. Direcciones Físicas con nomenclatura vial (soporta tildes/ñ y evita cruzar fin de oración o cláusulas narrativas)
+    _ADDR_STOP = r"(?!(?:hacia|desde|hasta|para|seg[uú]n|donde|cuando|cuy[oa]s?|quien(?:es)?|fue|es|son|est[aá]|por)\b)"
+    _ADDR_SEG = rf"(?:(?:av|no|nro|mz|urb|cdla|pje)\.|{_ADDR_STOP}[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9#/\-°º]+)"
     ADDRESS_REGEX = re.compile(
-        r"(?i)\b(?:calle|av\.?|avenida|pasaje|barrio|sector|ciudadela|mz\.?|manzana|intersecci[oó]n|diagonal)\s+[A-Za-z0-9\s\#\-\.,N°º]{6,60}(?=[,\.\n]|$)"
+        r"(?i)\b(?:calle|av\.?|avenida|pasaje|barrio|sector|ciudadela|urbanizaci[oó]n|mz\.?|manzana|intersecci[oó]n|diagonal)"
+        rf"(?:[ \t]+{_ADDR_SEG}){{1,12}}"
+        rf"(?:,[ \t]+(?:piso|oficina|of\.?|depto\.?|dpto\.?|sector|barrio|ciudadela|urbanizaci[oó]n|mz\.?|manzana|villa|lote|bloque|torre|edificio|local|solar|etapa)(?:[ \t]+{_ADDR_SEG}){{1,5}}){{0,3}}"
     )
 
-    # 13. Datos Médicos sensibles
+    # 13. Datos Médicos sensibles (soporta tildes/ñ y condiciones clínicas explícitas, sin cruzar saltos de línea)
     MEDICAL_REGEX = re.compile(
-        r"(?i)\b(?:diagn[oó]stico|historia\s+cl[ií]nica|patolog[ií]a|enfermedad|medicaci[oó]n|prescripci[oó]n|cie-10|hipertensi[oó]n|diabetes|c[aá]ncer|tratamiento\s+oncol[oó]gico|vih|seropositivo)\b[\s\:\-]*([A-Za-z0-9\s,]{4,50})(?=[,\.\n]|$)"
+        r"(?i)\b(?:(?:diagn[oó]stico(?:\s+(?:de\s+ingreso|preoperatorio|confirmado|principal|cl[ií]nico))?|"
+        r"historia\s+cl[ií]nica|patolog[ií]a|enfermedad|medicaci[oó]n|prescripci[oó]n|cie-10)\b"
+        r"[ \t\:\-]+(?:es[ \t]+)?[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9,\-\(\)/ ]{4,80}(?=[,.;\n]|$)"
+        r"|(?:hipertensi[oó]n(?:\s+arterial(?:\s+refractaria)?)?|diabetes(?:\s+mellitus(?:\s+tipo\s+[12])?)?|"
+        r"c[aá]ncer|tratamiento\s+oncol[oó]gico|vih|seropositivo)\b)"
     )
 
-    # 14. Datos Financieros personales
+    # 14. Datos Financieros personales (requiere moneda explícita tras contexto salarial/patrimonial)
     FINANCIAL_REGEX = re.compile(
-        r"(?i)(?:sueldo|salario|remuneraci[oó]n|ingreso\s+mensual|endeudamiento|deuda|saldo\s+disponible)[\s\:\$]*(\$?\s*[0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]{2})?)\b"
+        r"(?i)\b(?:sueldo|salario|remuneraci[oó]n|ingreso\s+mensual|endeudamiento|deuda|"
+        r"saldo\s+disponible|total\s+neto|monto(?:\s+(?:final|de\s+la\s+liquidaci[oó]n))?|"
+        r"honorarios|liquidaci[oó]n|valor\s+(?:fob|de)|aval[uú]o)"
+        r"(?:[ \t]+[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{1,18}){0,5}[ \t]*[\:\-]?[ \t]*"
+        r"((?:USD|US\$|\$)[ \t]*[0-9]{1,3}(?:[.,][0-9]{3})*(?:[.,][0-9]{2})?)\b"
     )
 
     # 15. Nombres propios con contexto de tratamiento personal.

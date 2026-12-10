@@ -11,14 +11,14 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from anondoc.domain.entities import DetectionConfidence, EntityCategory, PIIEntity
-from anondoc.domain.interfaces import IPIIDetector
+from anondoc.domain.interfaces import DetectorBusyError, DetectorInferenceError, IPIIDetector
 from anondoc.infrastructure.detection.context_analyzer import ContextAnalyzer
 
 ops_log = logging.getLogger("anondoc.ops")
 security_log = logging.getLogger("anondoc.security")
 
 
-class GLiNERBusyError(RuntimeError):
+class GLiNERBusyError(DetectorBusyError):
     """Raised when GLiNER is already executing an inference and cannot admit new requests."""
     pass
 
@@ -105,7 +105,7 @@ class GLiNERDetector(IPIIDetector):
         def _execute_inference():
             try:
                 results = []
-                for block in text_blocks:
+                for block_idx, block in enumerate(text_blocks):
                     text = block.get("text", "")
                     if not text.strip():
                         continue
@@ -115,7 +115,7 @@ class GLiNERDetector(IPIIDetector):
                         threshold=self.threshold,
                         flat_ner=True,
                     )
-                    results.append((block, preds))
+                    results.append((block_idx, block, preds))
                 return results
             finally:
                 # 4. Maintain admission control until the inference actually finishes
@@ -139,11 +139,13 @@ class GLiNERDetector(IPIIDetector):
             )
         except Exception as exc:
             security_log.warning("event=gliner_inference_error error=%s", type(exc).__name__)
-            return []
+            raise DetectorInferenceError(
+                "Error durante la inferencia del motor semántico local."
+            ) from None
 
         # 5. Transform raw predictions into domain PIIEntity objects
         all_entities: List[PIIEntity] = []
-        for block, raw_predictions in raw_results:
+        for block_idx, block, raw_predictions in raw_results:
             text = block.get("text", "")
             page_or_section = str(block.get("page_or_section", "1"))
             for pred in raw_predictions:
@@ -202,6 +204,8 @@ class GLiNERDetector(IPIIDetector):
                         selected=True,
                         is_manual=False,
                         validation_details=f"GLiNER bi-encoder span (score: {score:.2f})",
+                        block_index=block_idx,
+                        source_engines=["gliner"],
                     )
                 )
 
