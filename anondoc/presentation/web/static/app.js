@@ -579,6 +579,13 @@ function buildEntityRow(entity) {
   return tr;
 }
 
+function syncMasterCheckbox() {
+  const total = state.entities.length;
+  const selected = state.entities.filter(e => e.selected).length;
+  masterCheckbox.checked = total > 0 && selected === total;
+  masterCheckbox.indeterminate = selected > 0 && selected < total;
+}
+
 function renderEntitiesTable() {
   entitiesTableBody.replaceChildren();
 
@@ -596,10 +603,12 @@ function renderEntitiesTable() {
     td.colSpan = 7;
     tr.appendChild(td);
     entitiesTableBody.appendChild(tr);
+    syncMasterCheckbox();
     return;
   }
 
   filtered.forEach(entity => entitiesTableBody.appendChild(buildEntityRow(entity)));
+  syncMasterCheckbox();
 }
 
 entitiesTableBody.addEventListener("change", (e) => {
@@ -607,6 +616,7 @@ entitiesTableBody.addEventListener("change", (e) => {
   if (!chk) return;
   const ent = state.entities.find(item => item.id === chk.dataset.id);
   if (ent) ent.selected = chk.checked;
+  syncMasterCheckbox();
 });
 
 // Global actions

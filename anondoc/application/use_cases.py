@@ -421,11 +421,18 @@ class DocumentUseCases:
                 job.analysis_partial = bool(getattr(self.detector, "last_analysis_was_partial", False))
                 job.partial_reason = getattr(self.detector, "last_partial_reason", None) if job.analysis_partial else None
             if job.analysis_partial:
-                partial_warn = (
-                    "ANÁLISIS PARCIAL: El motor semántico local no estuvo disponible. "
-                    "La detección se realizó exclusivamente mediante reglas deterministas "
-                    "(posibles falsos negativos en nombres propios y datos contextuales)."
-                )
+                degraded = list(getattr(exec_status, "degraded_engines", []) or []) if exec_status is not None else []
+                if degraded == ["ollama"]:
+                    partial_warn = (
+                        "ANÁLISIS PARCIAL: La desambiguación contextual local (ollama) no estuvo disponible o falló. "
+                        "Se conservaron intactas todas las detecciones previas para revisión humana."
+                    )
+                else:
+                    partial_warn = (
+                        "ANÁLISIS PARCIAL: El motor semántico local no estuvo disponible. "
+                        "La detección se realizó exclusivamente mediante reglas deterministas "
+                        "(posibles falsos negativos en nombres propios y datos contextuales)."
+                    )
                 if partial_warn not in base_limits:
                     base_limits.append(partial_warn)
             job.limitations = base_limits
