@@ -50,8 +50,35 @@ async def _purge_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     AppConfig.ensure_directories()
+    AppConfig.validate_runtime_config()
     # Jobs live in memory only, so anything left on disk from a previous run is an orphan.
     use_cases.storage.purge_expired_jobs(0)
+    if AppConfig.ENABLE_GLINER:
+        sem = getattr(use_cases.detector, "semantic_detector", None)
+        if sem is None:
+            log.warning("startup_gliner_check status=unavailable mode=fallback_active")
+        else:
+            raw_status = getattr(sem, "availability_status", None)
+            status_str = getattr(
+                raw_status,
+                "value",
+                str(raw_status or ("ready" if getattr(sem, "is_ready", False) else "unavailable")),
+            )
+            if getattr(sem, "is_ready", False):
+                log.info(
+                    "startup_gliner_check status=%s model=%s device=%s",
+                    status_str,
+                    getattr(sem, "model_name", AppConfig.GLINER_MODEL),
+                    getattr(sem, "device", "cpu"),
+                )
+            else:
+                log.warning(
+                    "startup_gliner_check status=%s model=%s mode=fallback_active",
+                    status_str,
+                    getattr(sem, "model_name", AppConfig.GLINER_MODEL),
+                )
+    else:
+        log.info("startup_gliner_check status=disabled")
     if AppConfig.ENABLE_OLLAMA:
         disamb = getattr(use_cases.detector, "disambiguator", None)
         if disamb is None:

@@ -801,13 +801,16 @@ class DocumentUseCases:
         return self.storage.purge_expired_jobs()
 
     def health_check(self) -> HealthResponseDTO:
+        semantic_available = bool(
+            AppConfig.ENABLE_GLINER and getattr(self.detector, "is_semantic_available", False)
+        )
         return HealthResponseDTO(
             status="healthy",
             version=AppConfig.VERSION,
             active_jobs=job_manager.count_active(),
             max_file_size_bytes=AppConfig.MAX_FILE_SIZE_BYTES,
             allowed_extensions=sorted(AppConfig.ALLOWED_EXTENSIONS),
-            semantic_engine_enabled=AppConfig.ENABLE_GLINER,
+            semantic_engine_enabled=semantic_available,
             ollama_enabled=AppConfig.ENABLE_OLLAMA,
             ocr_enabled=AppConfig.ENABLE_OCR,
         )

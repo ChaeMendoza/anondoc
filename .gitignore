@@ -19,6 +19,11 @@ htmlcov/
 doc_conv_*/
 *.tmp
 
+# Variables de entorno locales (mantener fuera de Git; usar .env.example como plantilla)
+.env
+.env.*
+!.env.example
+
 # Archivos de sistema / IDE
 .vscode/
 .idea/

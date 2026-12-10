@@ -1,49 +1,67 @@
 services:
+  # Servicio one-shot de preparación de pesos GLiNER en caché persistente.
+  # - Si ANONDOC_ENABLE_GLINER=false: finaliza inmediatamente con código 0 sin descargar nada.
+  # - Si ANONDOC_ENABLE_GLINER=true: descarga el modelo fijado solo si falta en el volumen,
+  #   valida archivos esenciales y verifica carga offline en CPU.
+  gliner-init:
+    build: .
+    image: anondoc-app:local
+    container_name: anondoc-gliner-init
+    env_file:
+      - .env
+    environment:
+      - ANONDOC_TEMP_DIR=/tmp/anondoc
+      - TMPDIR=/tmp/anondoc
+      - HF_HOME=/app/.cache/huggingface
+      - HF_HUB_CACHE=/app/.cache/huggingface/hub
+      - HF_HUB_OFFLINE=0
+      - TRANSFORMERS_OFFLINE=0
+    command: ["python", "-m", "anondoc.infrastructure.detection.gliner_model_prep"]
+    volumes:
+      - anondoc_hf_cache:/app/.cache/huggingface
+    tmpfs:
+      - /tmp/anondoc:rw,noexec,nosuid,nodev,size=512m,mode=1777
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
+    mem_limit: 4g
+    cpus: 2.0
+    healthcheck:
+      disable: true
+    restart: "no"
+
   anondoc:
     build: .
+    image: anondoc-app:local
     container_name: anondoc-app
+    depends_on:
+      gliner-init:
+        condition: service_completed_successfully
     ports:
       # Solo loopback del host. Para exponerlo use un reverse proxy con TLS y autenticación.
       - "127.0.0.1:8000:8000"
+    # Configuración centralizada de motores (GLiNER, Ollama, OCR), límites y seguridad.
+    # Cree `.env` a partir de `.env.example` antes de iniciar: `cp .env.example .env`.
+    # Se usa sintaxis de cadena para mantener compatibilidad con podman-compose 1.0.6 y Docker Compose.
+    env_file:
+      - .env
+    # Solo invariantes del entorno de ejecución del contenedor (no duplican variables de .env).
+    # El resto de opciones hereda los predeterminados seguros de `anondoc/config.py` y se ajusta desde `.env`.
     environment:
       - ANONDOC_HOST=0.0.0.0 # dentro del contenedor; el acceso externo lo limita el mapeo de puertos
       - ANONDOC_PORT=8000
-      - ANONDOC_DEBUG=false
-      - ANONDOC_ENABLE_DOCS=false
-      - ANONDOC_JOB_TTL=1800
-      - ANONDOC_MAX_FILE_SIZE=26214400 # 25 MB
-      - ANONDOC_MAX_PAGES=150
-      - ANONDOC_MAX_IMAGE_DIMENSION=32768
-      - ANONDOC_MAX_IMAGE_PIXELS_PER_IMAGE=40000000
-      - ANONDOC_MAX_IMAGE_PIXELS_PER_PAGE=50000000
-      - ANONDOC_MAX_IMAGE_PIXELS=2500000000
-      - ANONDOC_MAX_CONCURRENT_JOBS=2
-      - ANONDOC_WORKER_TIMEOUT=60
-      - ANONDOC_WORKER_CPU=60
-      - ANONDOC_WORKER_MEMORY=1073741824 # 1 GB por worker
-      - ANONDOC_WORKER_MAX_OUTPUT=20971520 # 20 MB
-      - ANONDOC_RATE_LIMIT=120
-      - ANONDOC_UPLOAD_RATE_LIMIT=10
       - ANONDOC_TEMP_DIR=/tmp/anondoc
       - TMPDIR=/tmp/anondoc
-      # Fase 1: OCR local selectivo por página (Tesseract 5 + español + OSD)
-      - ANONDOC_ENABLE_OCR=true
-      - ANONDOC_OCR_ENGINE=tesseract
-      - ANONDOC_OCR_LANG=spa
-      - ANONDOC_OCR_DPI=200
-      - ANONDOC_OCR_THREADS=1
-      - ANONDOC_OCR_ENABLE_OSD=true
-      - ANONDOC_OCR_BATCH_PAGES=10
-      - ANONDOC_MAX_ANALYSIS_TIMEOUT=600
-      # Fase 2: Anonimización visual irreversible por lotes y verificación OCR independiente
-      - ANONDOC_VISUAL_REDACTION_DPI=200
-      - ANONDOC_VISUAL_REDACTION_MARGIN_PTS=3.0
-      - ANONDOC_VISUAL_REDACTION_BATCH_PAGES=5
-      - ANONDOC_MAX_ANONYMIZE_TIMEOUT=900
-      # Motor semántico local opcional (GLiNER): desactivado por defecto en la imagen base.
-      # Actívelo solo si instala `gliner` y monta la caché offline del modelo.
-      - ANONDOC_ENABLE_GLINER=false
+      # Caché persistente de Hugging Face estrictamente offline durante la ejecución de AnonDoc.
+      - HF_HOME=/app/.cache/huggingface
+      - HF_HUB_CACHE=/app/.cache/huggingface/hub
       - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+    volumes:
+      - anondoc_hf_cache:/app/.cache/huggingface:ro
     # Los documentos solo viven en memoria RAM (tmpfs) y desaparecen al detener el contenedor.
     tmpfs:
       - /tmp/anondoc:rw,noexec,nosuid,nodev,size=512m,mode=1777
@@ -53,6 +71,15 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 512
-    mem_limit: 2g
+    mem_limit: 4g
     cpus: 2.0
+    healthcheck:
+      test: ["CMD", "python", "-m", "anondoc.healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     restart: unless-stopped
+
+volumes:
+  anondoc_hf_cache:
