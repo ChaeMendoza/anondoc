@@ -256,6 +256,8 @@ class DocumentJob:
     busy: bool = False
     analysis_partial: bool = False
     partial_reason: Optional[str] = None
+    active_engines: List[str] = field(default_factory=list)
+    degraded_engines: List[str] = field(default_factory=list)
     page_count: int = 0
     ocr_summary: Optional[Dict[str, Any]] = None
     has_unredactable_scanned_pages: bool = False

@@ -28,7 +28,7 @@ security_log = logging.getLogger("anondoc.security")
 
 MAX_RESPONSE_BYTES = 65_536
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_ALLOWED_INTERNAL_NAMES = frozenset({"ollama", "host.docker.internal"})
+_ALLOWED_INTERNAL_NAMES = frozenset({"ollama", "host.docker.internal", "host.containers.internal"})
 
 
 class OllamaError(DetectorInferenceError):

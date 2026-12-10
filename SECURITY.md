@@ -55,7 +55,7 @@ Este documento resume la auditoría realizada, los controles implementados, lo p
 
 - `gitleaks`, `trivy` y `hadolint` no estaban instalados en el entorno local: solo se ejecutan en CI.
 - No se ejecutaron pruebas de carga concurrente multiusuario ni pruebas de penetración externas.
-- El motor semántico opcional **GLiNER** no se validó con pesos reales de modelo en este entorno (no instalados en la imagen base ni en caché local); únicamente se verificó el comportamiento con GLiNER no disponible (degradación a `PARTIAL`) y mediante dobles de prueba unitarios.
+- El motor semántico opcional **GLiNER** (`urchade/gliner_multi-v2.1`, revisión fijada `443d26d654e0324125a96bebd8e796c14ff2efe6`, con tokenizador/configuración de `microsoft/mdeberta-v3-base` revisión `a0484667b22365f84929a935b5e50a51f71f159d`) fue validado en contenedor Podman sobre CPU (`torch==2.15.0+cpu`, sin CUDA) mediante preparación controlada en el servicio one-shot `gliner-init`, persistencia en volumen dedicado (`anondoc_hf_cache`) y ejecución estrictamente offline (`HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, montaje `:ro` en `anondoc-app`). Los pesos no se empaquetan en la imagen y nunca se descargan durante solicitudes de análisis.
 
 ## 6. Actualización de dependencias
 
@@ -67,5 +67,7 @@ Este documento resume la auditoría realizada, los controles implementados, lo p
 
 ## 8. Configuración segura
 
-- Producción: `ANONDOC_DEBUG=false`, `ANONDOC_ENABLE_DOCS` desactivado, `ANONDOC_CORS_ORIGINS` vacío salvo necesidad, TLS y autenticación en el proxy.
-- Local con Podman/Docker: mantener el mapeo `127.0.0.1:8000:8000`.
+- Producción: `ANONDOC_DEBUG=false`, `ANONDOC_ENABLE_DOCS=false`, `ANONDOC_CORS_ORIGINS` vacío salvo necesidad, TLS y autenticación en el proxy.
+- Local con Podman/Docker: mantener el mapeo `127.0.0.1:8000:8000`, gestionar parámetros opcionales desde `.env` (copiado de `.env.example` y excluido de Git), separar la descarga de pesos (`gliner-init` con `HF_HUB_OFFLINE=0`) de la ejecución offline (`anondoc` con `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` y volumen de caché montado en `:ro`).
+- GLiNER opcional: mantener `ANONDOC_ENABLE_GLINER=false` salvo necesidad; usar revisiones fijadas (`ANONDOC_GLINER_MODEL_REVISION`) para evitar descargas no reproducibles y verificar `pip-audit -r requirements.txt` tras cualquier actualización de dependencias ML (nota: `pip-audit` omite el sufijo local `+cpu` de `torch==2.15.0+cpu`; validar periódicamente la versión base `torch==2.15.0` contra PyPI/OSV).
+- Ollama opcional: mantener `ANONDOC_ENABLE_OLLAMA=false` y `ANONDOC_OLLAMA_ALLOW_INTERNAL_HOST=false` salvo necesidad explícita; si conecta desde contenedor al host (`host.containers.internal` / `host.docker.internal`), no exponga el puerto `11434` de Ollama en interfaces públicas.

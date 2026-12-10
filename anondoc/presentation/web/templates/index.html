@@ -75,9 +75,23 @@
           </div>
         </div>
 
-        <div id="uploadProgress" class="progress-container" hidden aria-live="polite">
+        <div id="uploadProgress" class="progress-container" hidden aria-live="polite" role="status">
           <div class="progress-bar-bg"><div class="progress-bar-fill indeterminate"></div></div>
-          <div id="progressText" class="progress-text"></div>
+          <div class="progress-status-row">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="progressText" class="progress-text"></span>
+          </div>
+          <div id="progressElapsed" class="progress-elapsed"></div>
+          <div id="progressHint" class="progress-hint" hidden></div>
+        </div>
+
+        <div id="recoveryBox" class="alert alert-info recovery-box" role="status" hidden>
+          <strong>Conexión interrumpida durante el análisis</strong>
+          <p id="recoveryMessage"></p>
+          <div class="recovery-actions">
+            <button id="btnRecoverResult" type="button" class="btn btn-primary btn-sm">Recuperar resultado</button>
+            <button id="btnDiscardRecovery" type="button" class="btn btn-secondary btn-sm">Cancelar y cargar otro</button>
+          </div>
         </div>
       </div>
 
@@ -127,10 +141,23 @@
         </div>
       </div>
 
+      <div id="reviewProgress" class="progress-container review-progress" hidden aria-live="polite" role="status">
+        <div class="progress-bar-bg"><div class="progress-bar-fill indeterminate"></div></div>
+        <div class="progress-status-row">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="reviewProgressText" class="progress-text"></span>
+        </div>
+        <div id="reviewProgressElapsed" class="progress-elapsed"></div>
+      </div>
+
       <div id="partialBanner" class="alert alert-warning" role="alert" hidden>
         <strong>Análisis parcial</strong>
         <p id="partialMessage"></p>
         <button id="btnReanalyze" type="button" class="btn btn-outline btn-sm">Reintentar análisis</button>
+      </div>
+      <div id="ollamaDegradedBanner" class="alert alert-info" role="status" hidden>
+        <strong>Desambiguación contextual opcional no disponible</strong>
+        <p id="ollamaDegradedMessage"></p>
       </div>
       <div id="visualRedactionBanner" class="alert alert-danger" role="alert" hidden>
         <strong id="visualRedactionTitle">Revisión requerida: anonimización bloqueada por seguridad</strong>

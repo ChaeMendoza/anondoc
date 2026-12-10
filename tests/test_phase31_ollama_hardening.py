@@ -244,9 +244,11 @@ def test_api_partial_warning_is_accurate_when_only_ollama_is_degraded(api_client
     hdr = {"Authorization": f"Bearer {up.json()['access_token']}"}
     an = api_client.post(f"/api/v1/documents/{job_id}/analyze", headers=hdr).json()
 
-    assert an["analysis_partial"] is True
-    assert an["partial_reason"] == "unavailable"
-    assert any("ANÁLISIS PARCIAL" in lim and "ollama" in lim.lower() for lim in an["limitations"])
+    assert an["analysis_partial"] is False
+    assert an["partial_reason"] is None
+    assert an["degraded_engines"] == ["ollama"]
+    assert "deterministic" in an["active_engines"]
+    assert any("DESAMBIGUACIÓN CONTEXTUAL NO DISPONIBLE" in lim and "ollama" in lim.lower() for lim in an["limitations"])
     assert all(e["selected"] is True for e in an["entities"])
 
 

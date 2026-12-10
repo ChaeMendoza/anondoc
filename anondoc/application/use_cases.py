@@ -415,26 +415,40 @@ class DocumentUseCases:
             base_limits = list(resp.get("limitations", job.limitations))
             exec_status = getattr(self.detector, "last_execution_status", None)
             if exec_status is not None:
-                job.analysis_partial = bool(exec_status.is_partial)
+                active_engines = list(getattr(exec_status, "active_engines", []) or ["deterministic"])
+                degraded_engines = list(getattr(exec_status, "degraded_engines", []) or [])
+                detection_degraded = [eng for eng in degraded_engines if eng != "ollama"]
+                ollama_degraded = "ollama" in degraded_engines
+                job.active_engines = active_engines
+                job.degraded_engines = degraded_engines
+                # Ollama is strictly optional contextual refinement: if deterministic (and GLiNER
+                # when enabled) succeeded with zero lost detections, the analysis is NOT partial.
+                job.analysis_partial = bool(detection_degraded)
                 job.partial_reason = exec_status.reason if job.analysis_partial else None
             else:
+                job.active_engines = ["deterministic"]
+                job.degraded_engines = []
                 job.analysis_partial = bool(getattr(self.detector, "last_analysis_was_partial", False))
                 job.partial_reason = getattr(self.detector, "last_partial_reason", None) if job.analysis_partial else None
+                ollama_degraded = False
+
             if job.analysis_partial:
-                degraded = list(getattr(exec_status, "degraded_engines", []) or []) if exec_status is not None else []
-                if degraded == ["ollama"]:
-                    partial_warn = (
-                        "ANÁLISIS PARCIAL: La desambiguación contextual local (ollama) no estuvo disponible o falló. "
-                        "Se conservaron intactas todas las detecciones previas para revisión humana."
-                    )
-                else:
-                    partial_warn = (
-                        "ANÁLISIS PARCIAL: El motor semántico local no estuvo disponible. "
-                        "La detección se realizó exclusivamente mediante reglas deterministas "
-                        "(posibles falsos negativos en nombres propios y datos contextuales)."
-                    )
+                partial_warn = (
+                    "ANÁLISIS PARCIAL: El motor semántico local no estuvo disponible. "
+                    "La detección se realizó exclusivamente mediante reglas deterministas "
+                    "(posibles falsos negativos en nombres propios y datos contextuales)."
+                )
                 if partial_warn not in base_limits:
                     base_limits.append(partial_warn)
+
+            if ollama_degraded:
+                ollama_notice = (
+                    "DESAMBIGUACIÓN CONTEXTUAL NO DISPONIBLE: Ollama no estuvo disponible o no completó "
+                    "el análisis contextual. El análisis continuó con los motores activos y se conservaron "
+                    "intactas todas las detecciones."
+                )
+                if ollama_notice not in base_limits:
+                    base_limits.append(ollama_notice)
             job.limitations = base_limits
             job.status = JobStatus.REVIEW_REQUIRED if job.has_unredactable_scanned_pages else JobStatus.ANALYZED
             job_manager.update_job(job)
@@ -449,37 +463,42 @@ class DocumentUseCases:
     def update_detections(self, job: DocumentJob, request: UpdateDetectionsRequestDTO) -> AnalysisResponseDTO:
         if job.status not in (JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED):
             raise JobStateError("El trabajo no admite cambios en su estado actual.")
-        existing = {e.id: e for e in job.entities}
-        updated: List[PIIEntity] = []
-        used_ids = set()
+        if not job_manager.begin_operation(job):
+            raise JobBusy()
+        try:
+            existing = {e.id: e for e in job.entities}
+            updated: List[PIIEntity] = []
+            used_ids = set()
 
-        for item in request.entities:
-            if item.id and item.id in existing and item.id not in used_ids:
-                ent = existing[item.id]
-                ent.selected = item.selected
-                ent.category = item.category
-                updated.append(ent)
-                used_ids.add(ent.id)
-            elif item.original_text.strip():
-                new_id = item.id if item.id and item.id not in existing and item.id not in used_ids else str(uuid.uuid4())
-                used_ids.add(new_id)
-                updated.append(PIIEntity(
-                    id=new_id,
-                    category=item.category,
-                    original_text=item.original_text,
-                    start_char=0,
-                    end_char=len(item.original_text),
-                    confidence=DetectionConfidence.HIGH,
-                    context="Entidad agregada manualmente por el usuario",
-                    page_or_section=item.page_or_section,
-                    selected=item.selected,
-                    is_manual=True,
-                    validation_details="Validación manual de usuario",
-                ))
+            for item in request.entities:
+                if item.id and item.id in existing and item.id not in used_ids:
+                    ent = existing[item.id]
+                    ent.selected = item.selected
+                    ent.category = item.category
+                    updated.append(ent)
+                    used_ids.add(ent.id)
+                elif item.original_text.strip():
+                    new_id = item.id if item.id and item.id not in existing and item.id not in used_ids else str(uuid.uuid4())
+                    used_ids.add(new_id)
+                    updated.append(PIIEntity(
+                        id=new_id,
+                        category=item.category,
+                        original_text=item.original_text,
+                        start_char=0,
+                        end_char=len(item.original_text),
+                        confidence=DetectionConfidence.HIGH,
+                        context="Entidad agregada manualmente por el usuario",
+                        page_or_section=item.page_or_section,
+                        selected=item.selected,
+                        is_manual=True,
+                        validation_details="Validación manual de usuario",
+                    ))
 
-        job.entities = updated[: AppConfig.MAX_ENTITIES_PER_JOB]
-        job_manager.update_job(job)
-        return self.analysis_summary(job)
+            job.entities = updated[: AppConfig.MAX_ENTITIES_PER_JOB]
+            job_manager.update_job(job)
+            return self.analysis_summary(job)
+        finally:
+            job_manager.end_operation(job)
 
     # ------------------------------------------------------------------ anonymization
     def _anonymize_with_worker(
@@ -767,6 +786,8 @@ class DocumentUseCases:
             limitations=job.limitations,
             analysis_partial=job.analysis_partial,
             partial_reason=job.partial_reason,
+            active_engines=list(job.active_engines),
+            degraded_engines=list(job.degraded_engines),
             ocr_summary=OCRDocumentSummaryDTO(**job.ocr_summary) if job.ocr_summary else None,
             visual_redaction_blocked=job.has_unredactable_scanned_pages,
             requires_visual_redaction=job.requires_visual_redaction,
@@ -780,12 +801,16 @@ class DocumentUseCases:
         return self.storage.purge_expired_jobs()
 
     def health_check(self) -> HealthResponseDTO:
+        semantic_available = bool(
+            AppConfig.ENABLE_GLINER and getattr(self.detector, "is_semantic_available", False)
+        )
         return HealthResponseDTO(
             status="healthy",
             version=AppConfig.VERSION,
             active_jobs=job_manager.count_active(),
             max_file_size_bytes=AppConfig.MAX_FILE_SIZE_BYTES,
             allowed_extensions=sorted(AppConfig.ALLOWED_EXTENSIONS),
-            semantic_engine_enabled=AppConfig.ENABLE_GLINER,
+            semantic_engine_enabled=semantic_available,
+            ollama_enabled=AppConfig.ENABLE_OLLAMA,
             ocr_enabled=AppConfig.ENABLE_OCR,
         )
