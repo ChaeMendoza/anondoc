@@ -61,7 +61,9 @@ ROLE_TOKENS: FrozenSet[str] = _with_plurals(
     "conyuge esposo esposa hijo hija padre madre hermano hermana abuelo abuela tio tia sobrino sobrina "
     "solicitante beneficiario beneficiaria compareciente titular paciente ciudadano ciudadana trabajador "
     "trabajadora servidor servidora contribuyente demandante demandado demandada cliente usuario usuaria "
-    "representante apoderado apoderada testigo"
+    "representante apoderado apoderada testigo contratista peticionario peticionaria denunciante "
+    "accionante accionado accionada recurrente ponente magistrado magistrada defensor defensora "
+    "procurador procuradora contralor contralora perito"
 )
 
 # Heads of institution names; a capitalised name right after one of them is the proper name of that
@@ -89,10 +91,24 @@ class ContextAnalyzer:
     LEGAL_AND_INSTITUTIONAL_FALSE_POSITIVES: Set[str] = {
         "asamblea nacional", "republica del ecuador", "república del ecuador",
         "constitucion de", "constitución de", "codigo organico", "código orgánico",
-        "registro oficial", "ley organica", "ley orgánica", "primer debate", "segundo debate",
+        "registro oficial", "oficial suplemento", "ley organica", "ley orgánica",
+        "primer debate", "segundo debate",
         "articulo", "artículo", "disposicion", "disposición", "capitulo", "capítulo",
-        "derecho a", "politica publica", "política pública", "salud publica", "salud pública",
+        "derecho a", "derechos humanos", "derechos de la naturaleza",
+        "politica publica", "política pública", "salud publica", "salud pública",
         "defensoria del pueblo", "defensoría del pueblo", "corte constitucional",
+        "accion de proteccion", "acción de protección", "medidas cautelares",
+        "habeas corpus", "hábeas corpus", "habeas data", "hábeas data",
+        "debido proceso", "seguridad juridica", "seguridad jurídica",
+        "buen vivir", "interes superior", "interés superior",
+        "igualdad formal", "tutela judicial", "tutela judicial efectiva",
+        "movilidad humana", "violencia de genero", "violencia de género",
+        "datos personales", "atencion prioritaria", "atención prioritaria",
+        "convencion americana", "convención americana",
+        "pacto internacional", "naciones unidas", "estados americanos",
+        "america latina", "américa latina",
+        "pueblos indigenas", "pueblos indígenas",
+        "pueblo afroecuatoriano", "pueblo montubio",
         "tabla", "figura", "anexo", "pagina", "página", "fecha de emision", "fecha de emisión"
     }
 

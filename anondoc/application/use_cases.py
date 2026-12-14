@@ -4,6 +4,7 @@ Application use cases orchestrating storage, the isolated worker and PII detecti
 Authorization is enforced by the API layer before any use case receives a job.
 Logs contain only operational data (job id, operation, outcome, error code).
 """
+import concurrent.futures
 import logging
 import re
 import time
@@ -251,6 +252,10 @@ class DocumentUseCases:
     ):
         self.storage = storage if storage is not None else SecureStorageService()
         self.detector = detector if detector is not None else HybridPIIDetector()
+        self._async_executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, int(AppConfig.MAX_CONCURRENT_JOBS)),
+            thread_name_prefix="anondoc_async_analyze",
+        )
 
     # ------------------------------------------------------------------ upload
     def upload_document(self, filename: str, content: bytes) -> DocumentUploadResponseDTO:
@@ -381,21 +386,38 @@ class DocumentUseCases:
             "pages": job.page_count,
         }
 
-    def analyze_document(self, job: DocumentJob) -> AnalysisResponseDTO:
-        if job.status not in (JobStatus.UPLOADED, JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED, JobStatus.FAILED):
-            raise JobStateError("El trabajo no admite análisis en su estado actual.")
-        if not job_manager.begin_operation(job):
-            raise JobBusy()
-        started = time.monotonic()
+    def _set_analysis_stage(self, job: DocumentJob, stage: str) -> None:
+        job.analysis_stage = stage
+        job_manager.touch_job(job)
+
+    def _run_analysis_locked(self, job: DocumentJob, started: float, *, async_mode: bool = False) -> AnalysisResponseDTO:
         try:
             job.status = JobStatus.ANALYZING
+            job.analysis_outcome = "running"
+            job.analysis_error = None
+            self._set_analysis_stage(job, "extracting")
             try:
                 resp = self._extract_with_worker(job, started)
             except WorkerError as exc:
-                job.status = JobStatus.UPLOADED
+                job.analysis_stage = "failed"
+                job.analysis_outcome = "failed"
+                job.analysis_error = exc.message
+                job.status = JobStatus.FAILED if async_mode else JobStatus.UPLOADED
+                job_manager.update_job(job)
                 security_log.warning("event=analysis_failed job=%s code=%s", job.job_id, exc.code)
                 raise
-            raw_entities = self.detector.detect_entities(resp["blocks"])
+
+            stage_state = getattr(self.detector, "_state", None)
+            if stage_state is not None:
+                stage_state.stage_callback = lambda st: self._set_analysis_stage(job, st)
+            else:
+                self._set_analysis_stage(job, "detecting_deterministic")
+            try:
+                raw_entities = self.detector.detect_entities(resp["blocks"])
+            finally:
+                if stage_state is not None and hasattr(stage_state, "stage_callback"):
+                    stage_state.stage_callback = None
+
             entities = enrich_entities_with_ocr_metadata(
                 raw_entities,
                 resp["blocks"],
@@ -450,15 +472,78 @@ class DocumentUseCases:
                 if ollama_notice not in base_limits:
                     base_limits.append(ollama_notice)
             job.limitations = base_limits
+            if job.analysis_partial:
+                outcome = "partial"
+            elif job.degraded_engines:
+                outcome = "degraded"
+            else:
+                outcome = "complete"
+            job.analysis_outcome = outcome
+            job.analysis_stage = "completed"
+            job.analysis_error = None
             job.status = JobStatus.REVIEW_REQUIRED if job.has_unredactable_scanned_pages else JobStatus.ANALYZED
             job_manager.update_job(job)
-            ops_log.info("op=analyze job=%s result=ok entities=%d duration_ms=%d",
-                         job.job_id, len(job.entities), (time.monotonic() - started) * 1000)
+            ops_log.info(
+                "op=analyze job=%s result=%s entities=%d active_engines=%s degraded_engines=%s duration_ms=%d",
+                job.job_id,
+                "ok" if outcome == "complete" else outcome,
+                len(job.entities),
+                ",".join(job.active_engines) or "none",
+                ",".join(job.degraded_engines) or "none",
+                (time.monotonic() - started) * 1000,
+            )
             return self.analysis_summary(job)
+        except WorkerError:
+            raise
+        except Exception as exc:
+            job.analysis_stage = "failed"
+            job.analysis_outcome = "failed"
+            job.analysis_error = f"Error interno durante el análisis ({type(exc).__name__})."
+            if async_mode:
+                job.status = JobStatus.FAILED
+            job_manager.update_job(job)
+            security_log.warning("event=analysis_failed job=%s error=%s", job.job_id, type(exc).__name__)
+            raise
         finally:
             if job.status == JobStatus.ANALYZING:
-                job.status = JobStatus.UPLOADED
+                job.status = JobStatus.FAILED if async_mode else JobStatus.UPLOADED
             job_manager.end_operation(job)
+
+    def analyze_document(self, job: DocumentJob) -> AnalysisResponseDTO:
+        if job.status not in (JobStatus.UPLOADED, JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED, JobStatus.FAILED):
+            raise JobStateError("El trabajo no admite análisis en su estado actual.")
+        if not job_manager.begin_operation(job):
+            raise JobBusy()
+        return self._run_analysis_locked(job, time.monotonic(), async_mode=False)
+
+    def start_analysis_async(self, job: DocumentJob) -> AnalysisResponseDTO:
+        """Initiates document analysis in a background worker thread without holding an HTTP socket open."""
+        if job.status not in (JobStatus.UPLOADED, JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED, JobStatus.FAILED):
+            raise JobStateError("El trabajo no admite análisis en su estado actual.")
+        if not job_manager.begin_operation(job):
+            raise JobBusy()
+        started = time.monotonic()
+        job.status = JobStatus.ANALYZING
+        job.analysis_stage = "queued"
+        job.analysis_outcome = "running"
+        job.analysis_error = None
+        job_manager.update_job(job)
+
+        def _bg_worker():
+            try:
+                self._run_analysis_locked(job, started, async_mode=True)
+            except Exception:  # noqa: BLE001 - error already recorded on job & logged without PII
+                pass
+
+        try:
+            self._async_executor.submit(_bg_worker)
+        except Exception:
+            job.status = JobStatus.UPLOADED
+            job.analysis_stage = "failed"
+            job.analysis_outcome = "failed"
+            job_manager.end_operation(job)
+            raise
+        return self.analysis_summary(job)
 
     def update_detections(self, job: DocumentJob, request: UpdateDetectionsRequestDTO) -> AnalysisResponseDTO:
         if job.status not in (JobStatus.ANALYZED, JobStatus.REVIEW_REQUIRED):
@@ -788,6 +873,9 @@ class DocumentUseCases:
             partial_reason=job.partial_reason,
             active_engines=list(job.active_engines),
             degraded_engines=list(job.degraded_engines),
+            analysis_stage=job.analysis_stage,
+            analysis_outcome=job.analysis_outcome,
+            analysis_error=job.analysis_error,
             ocr_summary=OCRDocumentSummaryDTO(**job.ocr_summary) if job.ocr_summary else None,
             visual_redaction_blocked=job.has_unredactable_scanned_pages,
             requires_visual_redaction=job.requires_visual_redaction,
@@ -804,6 +892,9 @@ class DocumentUseCases:
         semantic_available = bool(
             AppConfig.ENABLE_GLINER and getattr(self.detector, "is_semantic_available", False)
         )
+        ollama_configured_ok = bool(
+            AppConfig.ENABLE_OLLAMA and getattr(self.detector, "disambiguator", None) is not None
+        )
         return HealthResponseDTO(
             status="healthy",
             version=AppConfig.VERSION,
@@ -811,6 +902,6 @@ class DocumentUseCases:
             max_file_size_bytes=AppConfig.MAX_FILE_SIZE_BYTES,
             allowed_extensions=sorted(AppConfig.ALLOWED_EXTENSIONS),
             semantic_engine_enabled=semantic_available,
-            ollama_enabled=AppConfig.ENABLE_OLLAMA,
+            ollama_enabled=ollama_configured_ok,
             ocr_enabled=AppConfig.ENABLE_OCR,
         )

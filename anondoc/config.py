@@ -242,6 +242,9 @@ class AppConfig:
     GLINER_MODEL: str = DEFAULT_GLINER_MODEL
     GLINER_MODEL_REVISION: str = DEFAULT_GLINER_MODEL_REVISION
     GLINER_TIMEOUT_SECONDS: float = 180.0
+    GLINER_THREADS: int = 0
+    GLINER_CHUNK_WORDS: int = 260
+    GLINER_CHUNK_OVERLAP_WORDS: int = 35
 
     # Optional local contextual disambiguation via Ollama. Off by default.
     ENABLE_OLLAMA: bool = False
@@ -254,6 +257,7 @@ class AppConfig:
     OLLAMA_MAX_CANDIDATES_PER_DOC: int = 25
     OLLAMA_CONTEXT_WINDOW_CHARS: int = 180
     OLLAMA_ALLOW_INTERNAL_HOST: bool = False
+    OLLAMA_KEEP_ALIVE: str = "30m"
     # Disambiguation policy action on authorized LOW/MEDIUM NON_PERSONAL verdicts: 'deselect' | 'filter' | 'advisory'
     OLLAMA_DISAMBIGUATION_POLICY: str = "deselect"
 
@@ -366,6 +370,15 @@ class AppConfig:
         cls.GLINER_TIMEOUT_SECONDS = _env_float_clamped(
             "ANONDOC_GLINER_TIMEOUT", 180.0, 1.0, 600.0, environ=environ
         )
+        cls.GLINER_THREADS = _env_int_clamped(
+            "ANONDOC_GLINER_THREADS", 0, 0, 32, environ=environ
+        )
+        cls.GLINER_CHUNK_WORDS = _env_int_clamped(
+            "ANONDOC_GLINER_CHUNK_WORDS", 260, 100, 320, environ=environ
+        )
+        cls.GLINER_CHUNK_OVERLAP_WORDS = _env_int_clamped(
+            "ANONDOC_GLINER_CHUNK_OVERLAP_WORDS", 35, 0, 100, environ=environ
+        )
 
         # Optional local contextual disambiguation via Ollama (supports legacy OLLAMA_* aliases)
         cls.ENABLE_OLLAMA = _env_bool("ANONDOC_ENABLE_OLLAMA", False, environ=environ)
@@ -401,6 +414,9 @@ class AppConfig:
         )
         cls.OLLAMA_ALLOW_INTERNAL_HOST = _env_bool(
             "ANONDOC_OLLAMA_ALLOW_INTERNAL_HOST", False, environ=environ
+        )
+        cls.OLLAMA_KEEP_ALIVE = _env_str(
+            "ANONDOC_OLLAMA_KEEP_ALIVE", default="30m", environ=environ
         )
         cls.OLLAMA_DISAMBIGUATION_POLICY = _env_choice(
             "ANONDOC_OLLAMA_POLICY", "deselect", VALID_OLLAMA_POLICIES, environ=environ

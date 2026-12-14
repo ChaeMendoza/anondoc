@@ -65,6 +65,16 @@ def analyze_document(job: DocumentJob = Depends(authorized_job)):
     return use_cases.analyze_document(job)
 
 
+@router.post(
+    "/documents/{job_id}/analyze/async",
+    response_model=AnalysisResponseDTO,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def analyze_document_async(job: DocumentJob = Depends(authorized_job)):
+    """Inicia el análisis en segundo plano y devuelve 202 inmediatamente; el progreso se consulta en GET /analysis."""
+    return use_cases.start_analysis_async(job)
+
+
 @router.get("/documents/{job_id}/analysis", response_model=AnalysisResponseDTO)
 def get_analysis(job: DocumentJob = Depends(authorized_job)):
     return use_cases.analysis_summary(job)

@@ -78,12 +78,14 @@ class CompositePIIDetector(IPIIDetector):
         disambiguator: Optional[IContextualDisambiguator] = None,
         disambiguation_policy: Optional[DisambiguationPolicy] = None,
         context_window_chars: int = 180,
+        ollama_config_rejected: bool = False,
     ):
         self.deterministic_detector = deterministic_detector or HybridPIIDetector()
         self.semantic_detector = semantic_detector
         self.disambiguator = disambiguator
         self.disambiguation_policy = disambiguation_policy or DisambiguationPolicy()
         self.context_window_chars = max(40, int(context_window_chars))
+        self.ollama_config_rejected = bool(ollama_config_rejected)
         # Per-thread: analyses run concurrently in the API threadpool and must not share state.
         self._state = threading.local()
 
@@ -178,7 +180,10 @@ class CompositePIIDetector(IPIIDetector):
     def detect_entities(self, text_blocks: List[Dict[str, Any]]) -> List[PIIEntity]:
         self._state.pre_disambiguation_entities = []
         self._state.disambiguation_decisions = []
+        stage_cb = getattr(self._state, "stage_callback", None)
 
+        if callable(stage_cb):
+            stage_cb("detecting_deterministic")
         det_entities = self.deterministic_detector.detect_entities(text_blocks)
 
         active_engines: List[str] = ["deterministic"]
@@ -196,6 +201,8 @@ class CompositePIIDetector(IPIIDetector):
                 degraded_engines.append(sem_name)
                 partial_reason = "unavailable"
             else:
+                if callable(stage_cb):
+                    stage_cb("detecting_semantic")
                 try:
                     sem_entities = self.semantic_detector.detect_entities(text_blocks)
                     active_engines.append(sem_name)
@@ -212,6 +219,8 @@ class CompositePIIDetector(IPIIDetector):
         self._state.pre_disambiguation_entities = list(merged_entities)
 
         if self.disambiguator is not None:
+            if callable(stage_cb):
+                stage_cb("disambiguating")
             final_entities, disamb_stats, disamb_err_reason = self._apply_disambiguation(
                 text_blocks, merged_entities
             )
@@ -222,6 +231,10 @@ class CompositePIIDetector(IPIIDetector):
                     partial_reason = disamb_err_reason
             else:
                 active_engines.append(disamb_name)
+        elif self.ollama_config_rejected:
+            degraded_engines.append("ollama")
+            if partial_reason is None:
+                partial_reason = "config_rejected"
 
         self._set_status(
             partial=bool(degraded_engines),
@@ -392,7 +405,7 @@ class CompositePIIDetector(IPIIDetector):
         call_stats = getattr(self.disambiguator, "last_call_stats", None)
         degraded_reason: Optional[str] = None
         if isinstance(call_stats, dict):
-            for key in ("attempted", "succeeded", "errors", "timeouts", "invalid_responses", "skipped_budget"):
+            for key in ("attempted", "succeeded", "cache_hits", "errors", "timeouts", "invalid_responses", "skipped_budget", "timed_out_budget"):
                 if key in call_stats:
                     stats[key] = int(call_stats[key])
             if "injection_guarded" in call_stats:
@@ -401,8 +414,11 @@ class CompositePIIDetector(IPIIDetector):
                 )
             attempted = int(call_stats.get("attempted", 0))
             errors = int(call_stats.get("errors", 0))
+            timed_out_budget = int(call_stats.get("timed_out_budget", 0))
             if attempted > 0 and errors > 0:
                 degraded_reason = "failed"
+            elif timed_out_budget > 0:
+                degraded_reason = "timeout"
 
         return effective_entities, stats, degraded_reason
 

@@ -79,6 +79,9 @@ class AnalysisResponseDTO(BaseModel):
     partial_reason: Optional[str] = None
     active_engines: List[str] = Field(default_factory=list)
     degraded_engines: List[str] = Field(default_factory=list)
+    analysis_stage: Optional[str] = None
+    analysis_outcome: Optional[str] = None
+    analysis_error: Optional[str] = None
     ocr_summary: Optional[OCRDocumentSummaryDTO] = None
     visual_redaction_blocked: bool = False
     requires_visual_redaction: bool = False

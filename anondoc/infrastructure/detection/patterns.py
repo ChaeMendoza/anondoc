@@ -108,6 +108,7 @@ class DetectionPatterns:
     )
 
     # Nombres sin título explícito pero estructura de Nombre Apellido con mayúscula inicial
+    # Usa [ \t]+ (no \s+) para evitar unir encabezados y párrafos a través de saltos de línea.
     PERSON_STANDALONE_REGEX = re.compile(
-        r"\b([A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,15}\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,15}(?:\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,15}){0,2})\b"
+        r"\b([A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,15}[ \t]+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,15}(?:[ \t]+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,15}){0,2})\b"
     )

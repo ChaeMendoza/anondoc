@@ -181,6 +181,7 @@ class OllamaHttpClient:
         availability_cache_ttl_s: float = 10.0,
         circuit_failure_threshold: int = 3,
         circuit_cooldown_s: float = 30.0,
+        keep_alive: Optional[str] = "30m",
         transport: Optional[HttpTransport] = None,
     ) -> None:
         self.base_url = validate_ollama_base_url(
@@ -193,6 +194,7 @@ class OllamaHttpClient:
         self._availability_ttl = max(0.0, float(availability_cache_ttl_s))
         self._circuit_threshold = max(1, int(circuit_failure_threshold))
         self._circuit_cooldown = max(0.05, float(circuit_cooldown_s))
+        self.keep_alive = (keep_alive or "").strip() or None
         self._transport = transport
 
         self._lock = threading.Lock()
@@ -361,8 +363,8 @@ class OllamaHttpClient:
         user_prompt: str,
         json_schema: Dict[str, Any],
         timeout_s: Optional[float] = None,
-        num_ctx: int = 2048,
-        num_predict: int = 160,
+        num_ctx: int = 1024,
+        num_predict: int = 64,
     ) -> Dict[str, Any]:
         """
         Executes a single non-streaming structured JSON chat call against /api/chat.
@@ -419,6 +421,8 @@ class OllamaHttpClient:
         }
         if use_think_false:
             payload["think"] = False
+        if self.keep_alive:
+            payload["keep_alive"] = self.keep_alive
 
         try:
             status, raw = self._http_request("POST", "/api/chat", payload, timeout_s)
