@@ -9,11 +9,12 @@ import importlib.util
 import inspect
 import logging
 import os
+import re
 import threading
 import time
 import uuid
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from anondoc.config import AppConfig
 from anondoc.domain.entities import DetectionConfidence, EntityCategory, PIIEntity
@@ -51,8 +52,85 @@ DEFAULT_SPAN_MAP: Dict[str, EntityCategory] = {
     "diagnóstico médico": EntityCategory.MEDICAL_DATA,
     "enfermedad o patología": EntityCategory.MEDICAL_DATA,
     "monto financiero": EntityCategory.FINANCIAL_DATA,
-    "nombre de usuario": EntityCategory.USERNAME,
 }
+
+# Sliding-window chunking parameters calibrated for GLiNER's 384-token window without truncation.
+DEFAULT_CHUNK_WORDS: int = 260
+DEFAULT_CHUNK_OVERLAP_WORDS: int = 35
+_WORD_SPAN_RE = re.compile(r"\S+")
+
+
+def _detect_effective_cpu_quota() -> Optional[int]:
+    """Detects integer CPU quota inside Linux containers (cgroup v2 / v1) to avoid PyTorch thread oversubscription."""
+    try:
+        with open("/sys/fs/cgroup/cpu.max", "r", encoding="utf-8") as fh:
+            parts = fh.read().strip().split()
+            if len(parts) == 2 and parts[0] != "max":
+                quota = int(parts[0])
+                period = int(parts[1])
+                if quota > 0 and period > 0:
+                    return max(1, int(round(quota / period)))
+    except OSError:
+        pass
+    try:
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "r", encoding="utf-8") as fq:
+            quota = int(fq.read().strip())
+        with open("/sys/fs/cgroup/cpu/cpu.cfs_period_us", "r", encoding="utf-8") as fp:
+            period = int(fp.read().strip())
+        if quota > 0 and period > 0:
+            return max(1, int(round(quota / period)))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _configure_torch_cpu_threads(configured_threads: int = 0) -> Optional[int]:
+    """Configures PyTorch intra-op threads to match container CPU quota and eliminate thread contention."""
+    target = int(configured_threads or 0)
+    if target <= 0:
+        quota = _detect_effective_cpu_quota()
+        if quota is not None:
+            target = quota
+    if target <= 0:
+        return None
+    try:
+        import torch
+
+        current = torch.get_num_threads()
+        if current != target:
+            torch.set_num_threads(target)
+            ops_log.info("op=configure_torch_threads previous=%d target=%d", current, target)
+        return target
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def split_text_chunks(
+    text: str,
+    max_words: int = DEFAULT_CHUNK_WORDS,
+    overlap_words: int = DEFAULT_CHUNK_OVERLAP_WORDS,
+) -> List[Tuple[int, str]]:
+    """
+    Splits long text blocks into overlapping word-boundary chunks with exact base offsets.
+    Short blocks (<= max_words) are returned verbatim as [(0, text)] with zero overhead.
+    """
+    matches = list(_WORD_SPAN_RE.finditer(text))
+    if len(matches) <= max_words:
+        return [(0, text)]
+
+    step = max(1, max_words - max(0, min(overlap_words, max_words - 1)))
+    chunks: List[Tuple[int, str]] = []
+    idx = 0
+    total = len(matches)
+    while idx < total:
+        end_idx = min(total, idx + max_words)
+        c_start = matches[idx].start()
+        c_end = matches[end_idx - 1].end()
+        chunks.append((c_start, text[c_start:c_end]))
+        if end_idx >= total:
+            break
+        idx += step
+    return chunks
 
 _CORRUPT_DETAIL_TOKENS = ("corrupted", "not_dir")
 
@@ -202,6 +280,7 @@ class GLiNERDetector(IPIIDetector):
             os.environ["TRANSFORMERS_OFFLINE"] = "1"
         t0 = time.perf_counter()
         try:
+            _configure_torch_cpu_threads(AppConfig.GLINER_THREADS)
             ops_log.info("op=load_model model=%s device=%s offline=%s", self.model_name, self.device, self.local_files_only)
             kwargs = _from_pretrained_kwargs(
                 GLiNER.from_pretrained,
@@ -285,24 +364,65 @@ class GLiNERDetector(IPIIDetector):
                 "Solicitud rechazada sin encolar para proteger recursos de CPU y memoria."
             )
 
-        # 2. Worker routine running within the bounded single-worker executor
+        # 2. Cooperative cancellation + deadline checked before every chunk so timeouts
+        # stop CPU work promptly instead of leaving orphaned threads starving Ollama.
+        cancel_event = threading.Event()
+        chunk_words = int(getattr(AppConfig, "GLINER_CHUNK_WORDS", DEFAULT_CHUNK_WORDS) or DEFAULT_CHUNK_WORDS)
+        chunk_overlap = int(
+            getattr(AppConfig, "GLINER_CHUNK_OVERLAP_WORDS", DEFAULT_CHUNK_OVERLAP_WORDS)
+            if getattr(AppConfig, "GLINER_CHUNK_OVERLAP_WORDS", None) is not None
+            else DEFAULT_CHUNK_OVERLAP_WORDS
+        )
+        progress = {"completed_chunks": 0, "total_chunks": 0}
+        deadline = time.monotonic() + self.inference_timeout_seconds
+
+        # Worker routine running within the bounded single-worker executor
         def _execute_inference():
             try:
-                results = []
+                prepared: List[Tuple[int, Dict[str, Any], List[Tuple[int, str]]]] = []
+                total_chunks = 0
                 for block_idx, block in enumerate(text_blocks):
                     text = block.get("text", "")
                     if not text.strip():
                         continue
-                    preds = self._model.predict_entities(
-                        text,
-                        self.labels,
-                        threshold=self.threshold,
-                        flat_ner=True,
-                    )
-                    results.append((block_idx, block, preds))
+                    chunks = split_text_chunks(text, max_words=chunk_words, overlap_words=chunk_overlap)
+                    prepared.append((block_idx, block, chunks))
+                    total_chunks += len(chunks)
+                progress["total_chunks"] = total_chunks
+
+                results = []
+                for block_idx, block, chunks in prepared:
+                    if cancel_event.is_set() or time.monotonic() >= deadline:
+                        raise TimeoutError(
+                            f"Inferencia GLiNER cancelada al exceder {self.inference_timeout_seconds}s"
+                        )
+                    block_preds: List[Dict[str, Any]] = []
+                    for base_offset, chunk_text in chunks:
+                        if cancel_event.is_set() or time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"Inferencia GLiNER cancelada al exceder {self.inference_timeout_seconds}s"
+                            )
+                        chunk_preds = self._model.predict_entities(
+                            chunk_text,
+                            self.labels,
+                            threshold=self.threshold,
+                            flat_ner=True,
+                        )
+                        progress["completed_chunks"] += 1
+                        for p in chunk_preds or ():
+                            if base_offset == 0:
+                                block_preds.append(p)
+                            else:
+                                adjusted = dict(p)
+                                if isinstance(adjusted.get("start"), int):
+                                    adjusted["start"] = adjusted["start"] + base_offset
+                                if isinstance(adjusted.get("end"), int):
+                                    adjusted["end"] = adjusted["end"] + base_offset
+                                block_preds.append(adjusted)
+                    results.append((block_idx, block, block_preds))
                 return results
             finally:
-                # 4. Maintain admission control until the inference actually finishes
+                # 4. Maintain admission control until the inference actually exits
                 self._admission_slot.release()
 
         future = self._executor.submit(_execute_inference)
@@ -310,15 +430,18 @@ class GLiNERDetector(IPIIDetector):
         try:
             raw_results = future.result(timeout=self.inference_timeout_seconds)
             self._last_inference_error = None
-        except concurrent.futures.TimeoutError:
-            # 3. On timeout, attempt cancellation ONLY if task hasn't started yet
+        except (concurrent.futures.TimeoutError, TimeoutError):
+            # 3. Signal cooperative cancellation immediately so the worker halts after the current chunk
+            cancel_event.set()
             if not future.running() and future.cancel():
                 # Task cancelled before running; release the admission slot
                 self._admission_slot.release()
             self._last_inference_error = "TimeoutError"
             security_log.warning(
-                "event=gliner_inference_timeout limit=%.2fs",
+                "event=gliner_inference_timeout limit=%.2fs completed_chunks=%d total_chunks=%d",
                 self.inference_timeout_seconds,
+                progress["completed_chunks"],
+                progress["total_chunks"],
             )
             raise TimeoutError(
                 f"Inferencia GLiNER excedió el tiempo límite de {self.inference_timeout_seconds}s"
@@ -330,11 +453,12 @@ class GLiNERDetector(IPIIDetector):
                 "Error durante la inferencia del motor semántico local."
             ) from None
 
-        # 5. Transform raw predictions into domain PIIEntity objects
+        # 5. Transform raw predictions into domain PIIEntity objects (deduplicating overlap chunks)
         all_entities: List[PIIEntity] = []
         for block_idx, block, raw_predictions in raw_results:
             text = block.get("text", "")
             page_or_section = str(block.get("page_or_section", "1"))
+            best_by_span: Dict[Tuple[EntityCategory, int, int], Tuple[float, PIIEntity]] = {}
             for pred in raw_predictions:
                 label = pred.get("label")
                 start = pred.get("start")
@@ -347,7 +471,13 @@ class GLiNERDetector(IPIIDetector):
                     continue
 
                 # Strict span groundedness verification: the substring must match character-by-character
-                if text[start:end] != matched_text:
+                if (
+                    not isinstance(start, int)
+                    or not isinstance(end, int)
+                    or start < 0
+                    or end > len(text)
+                    or text[start:end] != matched_text
+                ):
                     security_log.warning(
                         "event=gliner_span_mismatch start=%s end=%s expected_len=%d",
                         start,
@@ -378,7 +508,13 @@ class GLiNERDetector(IPIIDetector):
 
                 ctx = ContextAnalyzer.extract_window(text, start, end)
 
-                all_entities.append(
+                span_key = (category, start, end)
+                existing = best_by_span.get(span_key)
+                if existing is not None and existing[0] >= score:
+                    continue
+
+                best_by_span[span_key] = (
+                    score,
                     PIIEntity(
                         id=str(uuid.uuid4()),
                         category=category,
@@ -393,8 +529,10 @@ class GLiNERDetector(IPIIDetector):
                         validation_details=f"GLiNER bi-encoder span (score: {score:.2f})",
                         block_index=block_idx,
                         source_engines=["gliner"],
-                    )
+                    ),
                 )
+
+            all_entities.extend(ent for _sc, ent in best_by_span.values())
 
         return all_entities
 

@@ -79,7 +79,16 @@ services:
       timeout: 5s
       start_period: 60s
       retries: 3
+    networks:
+      - default
+      - ollama_network
     restart: unless-stopped
 
 volumes:
   anondoc_hf_cache:
+
+networks:
+  default:
+    name: anondoc_default
+  ollama_network:
+    external: true

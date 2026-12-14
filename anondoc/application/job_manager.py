@@ -76,7 +76,14 @@ class JobManager:
     def update_job(self, job: DocumentJob) -> None:
         with self._lock:
             if job.job_id in self._jobs:
+                job.expires_at = datetime.now(timezone.utc) + timedelta(seconds=AppConfig.JOB_TTL_SECONDS)
                 self._jobs[job.job_id] = job
+
+    def touch_job(self, job: DocumentJob) -> None:
+        """Extends job TTL while an operation is actively progressing."""
+        with self._lock:
+            if job.job_id in self._jobs:
+                job.expires_at = datetime.now(timezone.utc) + timedelta(seconds=AppConfig.JOB_TTL_SECONDS)
 
     def delete_job(self, job_id: str) -> bool:
         with self._lock:

@@ -31,6 +31,7 @@ def _build_ollama_disambiguator() -> Optional[IContextualDisambiguator]:
             max_candidates_per_doc=AppConfig.OLLAMA_MAX_CANDIDATES_PER_DOC,
             context_window_chars=AppConfig.OLLAMA_CONTEXT_WINDOW_CHARS,
             allow_internal_host=AppConfig.OLLAMA_ALLOW_INTERNAL_HOST,
+            keep_alive=AppConfig.OLLAMA_KEEP_ALIVE,
         )
     except OllamaSecurityError as exc:
         security_log.error("event=ollama_config_rejected error=%s", type(exc).__name__)
@@ -52,8 +53,9 @@ def build_detector() -> IPIIDetector:
 
     semantic = GLiNERDetector() if enable_gliner else None
     disambiguator = _build_ollama_disambiguator() if enable_ollama else None
+    ollama_rejected = bool(enable_ollama and disambiguator is None)
 
-    if semantic is None and disambiguator is None:
+    if semantic is None and disambiguator is None and not ollama_rejected:
         return HybridPIIDetector()
 
     policy = DisambiguationPolicy.from_name(AppConfig.OLLAMA_DISAMBIGUATION_POLICY)
@@ -62,10 +64,11 @@ def build_detector() -> IPIIDetector:
         mode_parts.append("gliner")
     if disambiguator is not None:
         mode_parts.append("ollama")
-    ops_log.info("op=build_detector mode=%s policy=%s", "+".join(mode_parts), policy.action)
+    ops_log.info("op=build_detector mode=%s policy=%s ollama_rejected=%s", "+".join(mode_parts), policy.action, ollama_rejected)
     return CompositePIIDetector(
         semantic_detector=semantic,
         disambiguator=disambiguator,
         disambiguation_policy=policy,
         context_window_chars=AppConfig.OLLAMA_CONTEXT_WINDOW_CHARS,
+        ollama_config_rejected=ollama_rejected,
     )

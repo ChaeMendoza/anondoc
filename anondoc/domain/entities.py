@@ -258,6 +258,9 @@ class DocumentJob:
     partial_reason: Optional[str] = None
     active_engines: List[str] = field(default_factory=list)
     degraded_engines: List[str] = field(default_factory=list)
+    analysis_stage: Optional[str] = None
+    analysis_outcome: Optional[str] = None
+    analysis_error: Optional[str] = None
     page_count: int = 0
     ocr_summary: Optional[Dict[str, Any]] = None
     has_unredactable_scanned_pages: bool = False
