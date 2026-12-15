@@ -1,8 +1,4 @@
 services:
-  # Servicio one-shot de preparación de pesos GLiNER en caché persistente.
-  # - Si ANONDOC_ENABLE_GLINER=false: finaliza inmediatamente con código 0 sin descargar nada.
-  # - Si ANONDOC_ENABLE_GLINER=true: descarga el modelo fijado solo si falta en el volumen,
-  #   valida archivos esenciales y verifica carga offline en CPU.
   gliner-init:
     build: .
     image: anondoc-app:local
@@ -16,7 +12,7 @@ services:
       - HF_HUB_CACHE=/app/.cache/huggingface/hub
       - HF_HUB_OFFLINE=0
       - TRANSFORMERS_OFFLINE=0
-    command: ["python", "-m", "anondoc.infrastructure.detection.gliner_model_prep"]
+    entrypoint: ["python", "-m", "anondoc.infrastructure.detection.gliner_model_prep"]
     volumes:
       - anondoc_hf_cache:/app/.cache/huggingface
     tmpfs:
@@ -41,28 +37,20 @@ services:
       gliner-init:
         condition: service_completed_successfully
     ports:
-      # Solo loopback del host. Para exponerlo use un reverse proxy con TLS y autenticación.
       - "127.0.0.1:8000:8000"
-    # Configuración centralizada de motores (GLiNER, Ollama, OCR), límites y seguridad.
-    # Cree `.env` a partir de `.env.example` antes de iniciar: `cp .env.example .env`.
-    # Se usa sintaxis de cadena para mantener compatibilidad con podman-compose 1.0.6 y Docker Compose.
     env_file:
       - .env
-    # Solo invariantes del entorno de ejecución del contenedor (no duplican variables de .env).
-    # El resto de opciones hereda los predeterminados seguros de `anondoc/config.py` y se ajusta desde `.env`.
     environment:
-      - ANONDOC_HOST=0.0.0.0 # dentro del contenedor; el acceso externo lo limita el mapeo de puertos
+      - ANONDOC_HOST=0.0.0.0
       - ANONDOC_PORT=8000
       - ANONDOC_TEMP_DIR=/tmp/anondoc
       - TMPDIR=/tmp/anondoc
-      # Caché persistente de Hugging Face estrictamente offline durante la ejecución de AnonDoc.
       - HF_HOME=/app/.cache/huggingface
       - HF_HUB_CACHE=/app/.cache/huggingface/hub
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
     volumes:
       - anondoc_hf_cache:/app/.cache/huggingface:ro
-    # Los documentos solo viven en memoria RAM (tmpfs) y desaparecen al detener el contenedor.
     tmpfs:
       - /tmp/anondoc:rw,noexec,nosuid,nodev,size=512m,mode=1777
     read_only: true
