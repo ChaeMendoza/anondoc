@@ -24,7 +24,6 @@ from anondoc.domain.interfaces import IPIIDetector
 from anondoc.infrastructure.detection.composite_detector import CompositePIIDetector
 from anondoc.infrastructure.detection.gliner_detector import GLiNERDetector
 from anondoc.infrastructure.detection.ollama_client import (
-    OllamaConnectionError,
     OllamaHttpClient,
     OllamaTimeoutError,
 )
