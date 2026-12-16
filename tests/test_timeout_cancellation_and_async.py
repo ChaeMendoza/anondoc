@@ -14,6 +14,7 @@ import docx
 import pytest
 from fastapi.testclient import TestClient
 
+from anondoc.application.use_cases import DocumentUseCases
 from anondoc.domain.entities import (
     DetectionConfidence,
     EntityCategory,
@@ -269,3 +270,23 @@ def test_async_analyze_endpoint_returns_202_and_completes_via_polling(swap_detec
     assert final_body["analysis_outcome"] == "complete"
     assert final_body["analysis_stage"] == "completed"
     assert any(e["original_text"] == "1710034065" for e in final_body["entities"])
+
+
+def test_async_worker_logs_failure_without_exception_details(monkeypatch, caplog):
+    use_cases = DocumentUseCases(storage=MagicMock(), detector=MagicMock())
+    executor = MagicMock()
+    monkeypatch.setattr(use_cases, "_async_executor", executor)
+    monkeypatch.setattr(
+        use_cases, "_run_analysis_locked", MagicMock(side_effect=RuntimeError("private document text"))
+    )
+    monkeypatch.setattr(use_cases, "analysis_summary", MagicMock())
+    monkeypatch.setattr("anondoc.application.use_cases.job_manager", MagicMock())
+    job = MagicMock(status=JobStatus.UPLOADED, job_id="test-job")
+
+    use_cases.start_analysis_async(job)
+    worker = executor.submit.call_args.args[0]
+    with caplog.at_level(logging.WARNING, logger="anondoc.security"):
+        worker()
+
+    assert "event=analysis_background_worker_failed job=test-job error=RuntimeError" in caplog.text
+    assert "private document text" not in caplog.text
