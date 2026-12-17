@@ -532,8 +532,12 @@ class DocumentUseCases:
         def _bg_worker():
             try:
                 self._run_analysis_locked(job, started, async_mode=True)
-            except Exception:  # noqa: BLE001 - error already recorded on job & logged without PII
-                pass
+            except Exception as exc:  # noqa: BLE001 - background thread boundary
+                security_log.warning(
+                    "event=analysis_background_worker_failed job=%s error=%s",
+                    job.job_id,
+                    type(exc).__name__,
+                )
 
         try:
             self._async_executor.submit(_bg_worker)

@@ -55,7 +55,7 @@ def build_detector() -> IPIIDetector:
     disambiguator = _build_ollama_disambiguator() if enable_ollama else None
     ollama_rejected = bool(enable_ollama and disambiguator is None)
 
-    if semantic is None and disambiguator is None and not ollama_rejected:
+    if semantic is None and disambiguator is None:
         return HybridPIIDetector()
 
     policy = DisambiguationPolicy.from_name(AppConfig.OLLAMA_DISAMBIGUATION_POLICY)

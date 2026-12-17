@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AnonDoc - Privacidad y Anonimización Documental</title>
+  <title>AnonDoc — Privacidad y Anonimización Documental</title>
   <link rel="apple-touch-icon" sizes="180x180" href="/static/favicon/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon/favicon-32x32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon/favicon-16x16.png">
@@ -12,337 +12,724 @@
   <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
-  <!-- Header / Navbar -->
+  <a class="skip-link" href="#mainContent">Saltar al contenido principal</a>
+
+  <!-- Header -->
   <header class="app-header">
     <div class="header-container">
-      <div class="brand">
-        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          <path d="M9 12l2 2 4-4"/>
-        </svg>
+      <a id="brandHomeLink" href="#inicio" class="brand" aria-label="AnonDoc — Ir a la presentación">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </span>
         <span class="brand-name">AnonDoc</span>
-        <span class="brand-badge">v2.0 Core</span>
-      </div>
+        <span class="brand-tag">Anonimización documental</span>
+      </a>
+
+      <nav id="landingNav" class="header-nav" aria-label="Navegación principal">
+        <a href="#como-funciona" class="nav-link" data-landing-anchor="como-funciona">Cómo funciona</a>
+        <a href="#capacidades" class="nav-link" data-landing-anchor="capacidades">Capacidades</a>
+        <a href="#privacidad-limites" class="nav-link" data-landing-anchor="privacidad-limites">Privacidad y límites</a>
+      </nav>
+
       <div class="header-actions">
         <span class="privacy-badge">
-          <span class="pulse-dot"></span>
-          Procesamiento 100% Local y Efímero
+          <span class="pulse-dot" aria-hidden="true"></span>
+          Procesamiento local
         </span>
+        <button id="btnHeaderGoLanding" type="button" class="btn btn-ghost btn-sm" hidden>Presentación</button>
+        <button id="btnOpenApp" type="button" class="btn btn-primary btn-sm">Abrir aplicación</button>
       </div>
     </div>
   </header>
 
-  <main class="main-content">
-    <ol id="pipeline" class="pipeline" aria-label="Progreso del flujo de trabajo">
-      <li data-step="upload" data-status="pending"><span class="step-dot"></span><span class="step-label">Carga</span><span class="step-state">Pendiente</span></li>
-      <li data-step="analyze" data-status="pending"><span class="step-dot"></span><span class="step-label">Análisis</span><span class="step-state">Pendiente</span></li>
-      <li data-step="review" data-status="pending"><span class="step-dot"></span><span class="step-label">Revisión</span><span class="step-state">Pendiente</span></li>
-      <li data-step="anonymize" data-status="pending"><span class="step-dot"></span><span class="step-label">Anonimización</span><span class="step-state">Pendiente</span></li>
-      <li data-step="download" data-status="pending"><span class="step-dot"></span><span class="step-label">Descarga</span><span class="step-state">Pendiente</span></li>
-    </ol>
-
-    <!-- FASE 1: Dashboard & Carga -->
-    <section id="uploadSection" class="view-panel active">
-      <div class="hero-text">
-        <h1>Detección y Anonimización Segura de Datos Personales</h1>
-        <p>Procesa documentos PDF y DOCX eliminando información sensible mediante redacción nativa irreversible, seudonimización o enmascaramiento con control humano previo.</p>
-      </div>
-
-      <div class="upload-card">
-        <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-label="Seleccionar documento PDF o DOCX">
-          <input type="file" id="fileInput" accept=".pdf,.docx" hidden>
-          <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" y1="3" x2="12" y2="15"/>
-          </svg>
-          <div class="drop-text">
-            <strong>Haz clic para cargar</strong> o arrastra y suelta tu archivo aquí
+  <main id="mainContent" class="main-content">
+    <!-- ====================================================================
+         LANDING PAGE COMERCIAL INTEGRADA
+         ==================================================================== -->
+    <div id="landingSection" class="landing-view">
+      <!-- Hero -->
+      <section id="inicio" class="landing-hero">
+        <div class="landing-hero-copy">
+          <span class="landing-eyebrow">PDF (digital y escaneado) · DOCX · Procesamiento local</span>
+          <h1>Anonimiza documentos confidenciales con total claridad</h1>
+          <p class="landing-lead">
+            AnonDoc detecta datos personales en tus archivos PDF y DOCX, te los muestra resaltados directamente sobre el documento para revisarlos sin esfuerzo y genera una copia anonimizada sin enviar el contenido a servicios externos.
+          </p>
+          <div class="landing-hero-cta">
+            <button id="btnHeroStart" type="button" class="btn btn-primary btn-lg">Comenzar ahora</button>
+            <a href="#como-funciona" class="btn btn-secondary btn-lg" data-landing-anchor="como-funciona">Ver cómo funciona</a>
           </div>
-          <div class="drop-subtext">Formatos admitidos: <strong id="allowedFormats">PDF y DOCX</strong> (hasta <strong id="maxSize">25 MB</strong>)</div>
+          <ul class="landing-trust-list" aria-label="Características verificadas">
+            <li>Sin subir documentos a la nube</li>
+            <li>Revisión humana en dos paneles</li>
+            <li>Borrado temporal automático</li>
+          </ul>
         </div>
 
-        <div id="uploadError" class="alert alert-danger" role="alert" hidden></div>
-
-        <div id="fileCard" class="file-card" hidden>
-          <div class="file-info">
-            <div class="file-name" id="fileName"></div>
-            <div class="file-meta"><span id="fileFormat"></span> · <span id="fileSize"></span></div>
+        <!-- Representación visual del producto (fiel al Centro de Revisión real) -->
+        <div class="landing-hero-visual" aria-hidden="true">
+          <div class="preview-window">
+            <div class="preview-window-bar">
+              <div class="preview-dots"><span></span><span></span><span></span></div>
+              <span class="preview-window-title">contrato_servicios.pdf · Centro de revisión</span>
+              <span class="preview-window-pill">Solo en navegador</span>
+            </div>
+            <div class="preview-split">
+              <div class="preview-doc-pane">
+                <div class="preview-mini-sheet">
+                  <div class="preview-line-title">ACTA DE PRESTACIÓN DE SERVICIOS</div>
+                  <div class="preview-line">
+                    Comparece <mark class="pm pm-person">Carlos A. Mendoza</mark> con cédula <mark class="pm pm-id is-focus">1710034065</mark>.
+                  </div>
+                  <div class="preview-line">
+                    Correo de contacto: <mark class="pm pm-contact">c.mendoza@ejemplo.test</mark>
+                  </div>
+                  <div class="preview-line">
+                    Teléfono registrado: <mark class="pm pm-contact">0987654321</mark> en Quito.
+                  </div>
+                  <div class="preview-line preview-line-faded">
+                    Las partes acuerdan los términos descritos en la cláusula primera y segunda del documento…
+                  </div>
+                </div>
+              </div>
+              <div class="preview-vars-pane">
+                <div class="preview-vars-head">
+                  <strong>Variables detectadas</strong>
+                  <span>4 / 4</span>
+                </div>
+                <div class="preview-var-item is-focus">
+                  <span class="preview-var-val">1710034065</span>
+                  <span class="preview-var-meta">Cédula · Pág. 1 · 2 apariciones</span>
+                </div>
+                <div class="preview-var-item">
+                  <span class="preview-var-val">Carlos A. Mendoza</span>
+                  <span class="preview-var-meta">Persona · Alta · Revisada</span>
+                </div>
+                <div class="preview-var-item">
+                  <span class="preview-var-val">c.mendoza@ejemplo.test</span>
+                  <span class="preview-var-meta">Correo · Alta</span>
+                </div>
+                <div class="preview-cta-mock">Anonimizar documento (4)</div>
+              </div>
+            </div>
           </div>
-          <div class="file-actions">
-            <button id="btnClearFile" type="button" class="btn btn-secondary btn-sm">Quitar</button>
-            <button id="btnStart" type="button" class="btn btn-primary">Cargar y analizar</button>
+        </div>
+      </section>
+
+      <!-- Problema y Solución -->
+      <section class="landing-section">
+        <div class="landing-section-head">
+          <h2>Menos revisión manual, más control antes de compartir</h2>
+          <p>Preparar documentos con información personal no debería requerir tachados manuales propensos a errores ni subir archivos privados a plataformas externas.</p>
+        </div>
+        <div class="problem-solution-grid">
+          <article class="ps-card ps-card-problem">
+            <span class="ps-label">El problema</span>
+            <h3>Revisar y ocultar datos uno por uno consume tiempo y deja cabos sueltos</h3>
+            <p>Contratos, informes, expedientes o actas repiten nombres, cédulas, teléfonos y correos en párrafos, tablas, encabezados, pies de página o metadatos internos. Un solo olvido puede exponer datos sensibles.</p>
+          </article>
+          <article class="ps-card ps-card-solution">
+            <span class="ps-label">Cómo ayuda AnonDoc</span>
+            <h3>Detección asistida y revisión visual en paralelo antes de aplicar cambios</h3>
+            <p>AnonDoc identifica automáticamente los posibles datos personales, te permite localizarlos directamente sobre el documento para editar, excluir o añadir valores, y aplica la anonimización con verificación posterior automática.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Cómo funciona -->
+      <section id="como-funciona" class="landing-section">
+        <div class="landing-section-head">
+          <h2>Cómo funciona en 4 pasos claros</h2>
+          <p>Diseñado para que cualquier persona pueda preparar un documento anonimizado en minutos, sin conocimientos técnicos.</p>
+        </div>
+        <ol class="steps-grid">
+          <li class="step-card">
+            <span class="step-number">1</span>
+            <h3>Carga tu documento</h3>
+            <p>Arrastra o selecciona un archivo PDF o DOCX desde tu equipo. El sistema inspecciona el archivo localmente antes de procesarlo.</p>
+          </li>
+          <li class="step-card">
+            <span class="step-number">2</span>
+            <h3>Detecta información sensible</h3>
+            <p>El motor local analiza texto digital, tablas, encabezados, notas y páginas PDF escaneadas mediante OCR local cuando está disponible.</p>
+          </li>
+          <li class="step-card">
+            <span class="step-number">3</span>
+            <h3>Revisa y corrige</h3>
+            <p>Explora el documento y las variables lado a lado. Salta a cada coincidencia, edita valores, excluye falsos positivos o añade datos manuales.</p>
+          </li>
+          <li class="step-card">
+            <span class="step-number">4</span>
+            <h3>Anonimiza y descarga</h3>
+            <p>Elige entre redacción, seudonimización o enmascaramiento. Tras la verificación automática, descarga tu documento listo para compartir.</p>
+          </li>
+        </ol>
+      </section>
+
+      <!-- Capacidades principales (estrictamente verificadas) -->
+      <section id="capacidades" class="landing-section">
+        <div class="landing-section-head">
+          <h2>Lo esencial, hecho con precisión</h2>
+          <p>Cada función está orientada a darte claridad y control real durante todo el proceso.</p>
+        </div>
+        <div class="capabilities-grid">
+          <article class="cap-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+            </div>
+            <h3>Detección asistida de datos personales</h3>
+            <p>Detecta cédulas, RUC, pasaportes, correos, teléfonos, tarjetas bancarias, cuentas, direcciones y nombres usando reglas de validación y motores opcionales locales.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/>
+              </svg>
+            </div>
+            <h3>Revisión en dos paneles</h3>
+            <p>Visualiza PDFs con visor interactivo y documentos DOCX con vista estructurada junto a las variables agrupadas, con navegación bidireccional y paneles redimensionables.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+              </svg>
+            </div>
+            <h3>Edición y control no destructivo</h3>
+            <p>Excluye o restaura detecciones con un clic, edita texto o categoría con posibilidad de revertir, navega entre coincidencias repetidas y agrega datos manuales.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                <polyline points="14 2 14 8 20 8"/>
+              </svg>
+            </div>
+            <h3>Compatibilidad real con PDF y DOCX</h3>
+            <p>Aplica redacción nativa en PDF digitales, OCR local y redacción visual en píxeles para PDF escaneados o mixtos, y anonimización estructural con limpieza de metadatos en DOCX.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
+                <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
+              </svg>
+            </div>
+            <h3>Tres estrategias adaptables</h3>
+            <p>Sustituye mediante redacción con etiquetas fijas o personalizadas, seudonimización consistente a lo largo del archivo o enmascaramiento parcial.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <path d="M9 12l2 2 4-4"/>
+              </svg>
+            </div>
+            <h3>Privacidad y verificación automática</h3>
+            <p>Todo el análisis se ejecuta en tu entorno local sin telemetría de contenido; tras anonimizar se verifica que no quede texto residual antes de habilitar la descarga y se borra el original.</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- Privacidad y Limitaciones transparentes -->
+      <section id="privacidad-limites" class="landing-section">
+        <div class="transparency-card">
+          <div class="transparency-head">
+            <h2>Transparencia sobre privacidad y alcance</h2>
+            <p>Creemos en herramientas honestas. Antes de utilizar documentos importantes, ten en cuenta cómo opera AnonDoc:</p>
+          </div>
+          <div class="transparency-grid">
+            <div>
+              <h3>Cómo se tratan tus archivos</h3>
+              <ul>
+                <li>El documento se procesa en tu instancia local de AnonDoc y nunca se envía a servicios externos en la nube.</li>
+                <li>La vista previa visual se renderiza directamente en la memoria de tu navegador sin volver a subir el archivo.</li>
+                <li>Al completar la anonimización, el archivo original y las entidades se eliminan del servidor; las sesiones caducan automáticamente tras el tiempo configurado.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Limitaciones conocidas</h3>
+              <ul>
+                <li>La detección automática puede producir falsos positivos y falsos negativos; revisa siempre el listado y el documento final.</li>
+                <li>Si un PDF escaneado presenta páginas de baja confianza OCR, ilegibles o imágenes sin analizar, el sistema bloquea la anonimización automática por seguridad.</li>
+                <li>Un análisis parcial (cuando un motor semántico opcional no está disponible) no equivale a una anonimización completa.</li>
+                <li>Las fotografías, firmas y gráficos incrustados en PDF digitales o DOCX no se analizan por texto ni se alteran visualmente.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CTA Final -->
+      <section class="landing-cta-banner">
+        <h2>¿Listo para anonimizar tu documento?</h2>
+        <p>Sube un archivo PDF o DOCX, revisa cada hallazgo con claridad y descarga tu copia protegida.</p>
+        <button id="btnFooterStart" type="button" class="btn btn-primary btn-lg">Comenzar con AnonDoc</button>
+      </section>
+    </div>
+
+    <!-- ====================================================================
+         ESPACIO DE APLICACIÓN (FLUJO PROGRESIVO)
+         ==================================================================== -->
+    <div id="appWorkspace" class="app-workspace" hidden>
+      <ol id="pipeline" class="pipeline" aria-label="Progreso del flujo de trabajo">
+        <li data-step="upload" data-status="pending"><span class="step-dot"></span><span class="step-label">Carga</span><span class="step-state">Pendiente</span></li>
+        <li data-step="analyze" data-status="pending"><span class="step-dot"></span><span class="step-label">Análisis</span><span class="step-state">Pendiente</span></li>
+        <li data-step="review" data-status="pending"><span class="step-dot"></span><span class="step-label">Revisión</span><span class="step-state">Pendiente</span></li>
+        <li data-step="anonymize" data-status="pending"><span class="step-dot"></span><span class="step-label">Anonimización</span><span class="step-state">Pendiente</span></li>
+        <li data-step="download" data-status="pending"><span class="step-dot"></span><span class="step-label">Descarga</span><span class="step-state">Pendiente</span></li>
+      </ol>
+
+      <!-- VISTA 1: Carga de Documento -->
+      <section id="uploadSection" class="view-panel active">
+        <div class="hero-text upload-intro">
+          <h1>Sube el documento que deseas anonimizar</h1>
+          <p>Selecciona un archivo PDF o DOCX. En el siguiente paso podrás revisar y ajustar cada dato detectado antes de aplicar cambios.</p>
+        </div>
+
+        <div class="upload-card">
+          <div id="dropZone" class="drop-zone" role="button" tabindex="0" aria-label="Seleccionar documento PDF o DOCX">
+            <input type="file" id="fileInput" accept=".pdf,.docx" hidden>
+            <div class="upload-icon-wrap" aria-hidden="true">
+              <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+            </div>
+            <div class="drop-text">
+              <strong>Elige un documento</strong> o arrástralo hasta aquí
+            </div>
+            <div class="drop-subtext">Formatos admitidos: <strong id="allowedFormats">PDF y DOCX</strong> (hasta <strong id="maxSize">25 MB</strong>)</div>
+          </div>
+
+          <div id="uploadError" class="alert alert-danger" role="alert" hidden></div>
+
+          <div id="fileCard" class="file-card" hidden>
+            <div class="file-info-wrap">
+              <span class="file-doc-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                  <polyline points="14 2 14 8 20 8"/>
+                  <line x1="16" y1="13" x2="8" y2="13"/>
+                  <line x1="16" y1="17" x2="8" y2="17"/>
+                </svg>
+              </span>
+              <div class="file-info">
+                <div class="file-name" id="fileName"></div>
+                <div class="file-meta"><span id="fileFormat"></span> · <span id="fileSize"></span></div>
+              </div>
+            </div>
+            <div class="file-actions">
+              <button id="btnClearFile" type="button" class="btn btn-secondary btn-sm">Quitar</button>
+              <button id="btnStart" type="button" class="btn btn-primary">Cargar y analizar</button>
+            </div>
+          </div>
+
+          <div id="uploadProgress" class="progress-container" hidden aria-live="polite" role="status">
+            <div class="progress-bar-bg"><div class="progress-bar-fill indeterminate"></div></div>
+            <div class="progress-status-row">
+              <span class="spinner" aria-hidden="true"></span>
+              <span id="progressText" class="progress-text"></span>
+            </div>
+            <div id="progressElapsed" class="progress-elapsed"></div>
+            <div id="progressHint" class="progress-hint" hidden></div>
+          </div>
+
+          <div id="recoveryBox" class="alert alert-info recovery-box" role="status" hidden>
+            <strong>Conexión interrumpida durante el análisis</strong>
+            <p id="recoveryMessage"></p>
+            <div class="recovery-actions">
+              <button id="btnRecoverResult" type="button" class="btn btn-primary btn-sm">Recuperar resultado</button>
+              <button id="btnDiscardRecovery" type="button" class="btn btn-secondary btn-sm">Cancelar y cargar otro</button>
+            </div>
           </div>
         </div>
 
-        <div id="uploadProgress" class="progress-container" hidden aria-live="polite" role="status">
+        <details class="disclosure-panel limits-notice" role="note">
+          <summary>
+            <span>Consideraciones importantes y limitaciones del análisis</span>
+            <svg class="disclosure-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </summary>
+          <div class="disclosure-body">
+            <ul>
+              <li>Los PDF escaneados y mixtos se analizan con OCR local y se anonimizan visualmente con verificación OCR posterior; si hay páginas de baja confianza, ilegibles o imágenes no analizadas, la anonimización se bloquea por seguridad hasta revisión manual.</li>
+              <li>Un análisis parcial no equivale a una anonimización completa.</li>
+              <li>La detección automática puede producir falsos positivos y falsos negativos.</li>
+              <li>Revise siempre los resultados antes de utilizar o distribuir el documento final.</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+
+      <!-- VISTA 2: Centro de Revisión Documental (Dos Paneles) -->
+      <section id="reviewSection" class="view-panel review-section-workspace">
+        <div class="review-header">
+          <div class="review-title-block">
+            <div class="review-topbar-row">
+              <button id="btnBackToUpload" type="button" class="btn btn-secondary btn-sm">← Cargar otro</button>
+              <h2 id="docTitle" class="doc-title">Documento en revisión</h2>
+            </div>
+            <div class="doc-meta" id="docMeta"></div>
+            <p class="review-helper-hint">Haz clic en cualquier variable o resaltado del documento para revisarlo, editarlo o excluirlo antes de anonimizar.</p>
+          </div>
+          <div class="summary-chips" aria-label="Resumen de confianza">
+            <div class="chip chip-total">Total: <strong id="chipTotal">0</strong></div>
+            <div class="chip chip-high">Alta: <strong id="chipHigh">0</strong></div>
+            <div class="chip chip-med">Media: <strong id="chipMed">0</strong></div>
+            <div class="chip chip-low">Baja: <strong id="chipLow">0</strong></div>
+          </div>
+        </div>
+
+        <div id="reviewProgress" class="progress-container review-progress" hidden aria-live="polite" role="status">
           <div class="progress-bar-bg"><div class="progress-bar-fill indeterminate"></div></div>
           <div class="progress-status-row">
             <span class="spinner" aria-hidden="true"></span>
-            <span id="progressText" class="progress-text"></span>
+            <span id="reviewProgressText" class="progress-text"></span>
           </div>
-          <div id="progressElapsed" class="progress-elapsed"></div>
-          <div id="progressHint" class="progress-hint" hidden></div>
+          <div id="reviewProgressElapsed" class="progress-elapsed"></div>
         </div>
 
-        <div id="recoveryBox" class="alert alert-info recovery-box" role="status" hidden>
-          <strong>Conexión interrumpida durante el análisis</strong>
-          <p id="recoveryMessage"></p>
-          <div class="recovery-actions">
-            <button id="btnRecoverResult" type="button" class="btn btn-primary btn-sm">Recuperar resultado</button>
-            <button id="btnDiscardRecovery" type="button" class="btn btn-secondary btn-sm">Cancelar y cargar otro</button>
+        <div id="partialBanner" class="alert alert-warning" role="alert" hidden>
+          <strong>Análisis parcial</strong>
+          <p id="partialMessage"></p>
+          <button id="btnReanalyze" type="button" class="btn btn-secondary btn-sm">Reintentar análisis</button>
+        </div>
+        <div id="ollamaDegradedBanner" class="alert alert-info" role="status" hidden>
+          <strong>Revisión contextual opcional no disponible</strong>
+          <p id="ollamaDegradedMessage"></p>
+        </div>
+        <div id="visualRedactionBanner" class="alert alert-danger" role="alert" hidden>
+          <strong id="visualRedactionTitle">Revisión requerida: anonimización bloqueada por seguridad</strong>
+          <p id="visualRedactionMessage"></p>
+        </div>
+        <div id="visualReadyBanner" class="alert alert-info" role="note" hidden>
+          <strong>Anonimización visual preparada</strong>
+          <p id="visualReadyMessage"></p>
+        </div>
+        <div id="partialRepeatBanner" class="alert alert-warning" role="status" hidden>
+          <strong>Coincidencias idénticas con selección parcial</strong>
+          <p id="partialRepeatMessage"></p>
+        </div>
+
+        <details id="ocrSummaryPanel" class="disclosure-panel ocr-summary-panel" aria-label="Estado de extracción y OCR por página" hidden>
+          <summary class="ocr-summary-header">
+            <span>Estado de extracción y OCR por página</span>
+            <div id="ocrSummaryChips" class="ocr-summary-chips"></div>
+          </summary>
+          <div class="disclosure-body">
+            <ul id="ocrPagesList" class="ocr-pages-list"></ul>
           </div>
-        </div>
-      </div>
+        </details>
 
-      <div class="alert alert-warning limits-notice" role="note">
-        <strong>Limitaciones del sistema</strong>
-        <ul>
-          <li>Los PDF escaneados y mixtos se analizan con OCR local y se anonimizan visualmente en píxeles con reconstrucción limpia y verificación OCR posterior; si hay páginas de baja confianza, ilegibles o imágenes no analizadas, la anonimización se bloquea por seguridad (revisión requerida).</li>
-          <li>Un análisis parcial no equivale a una anonimización completa.</li>
-          <li>La detección automática puede producir falsos positivos y falsos negativos.</li>
-          <li>Revise siempre los resultados antes de utilizar o distribuir el documento.</li>
-        </ul>
-      </div>
+        <div id="limitationsBox" class="alert alert-info" hidden>
+          <strong>Avisos del análisis</strong>
+          <ul id="limitationsList"></ul>
+        </div>
+        <div id="reviewError" class="alert alert-danger" role="alert" hidden></div>
+        <div id="categorySummary" class="category-summary" aria-label="Entidades por categoría"></div>
 
-      <!-- Features Cards -->
-      <div class="features-grid">
-        <div class="feature-card">
-          <div class="feature-icon">🛡️</div>
-          <h3>Redacción Física Real</h3>
-          <p>En PDF, los objetos de texto se eliminan de la corriente binaria; en DOCX se sanean metadatos y revisiones.</p>
-        </div>
-        <div class="feature-card">
-          <div class="feature-icon">🔍</div>
-          <h3>Detección Híbrida PII</h3>
-          <p>Algoritmos para Cédulas, RUCs, tarjetas (Luhn), correos, teléfonos, nombres con contexto y datos médicos.</p>
-        </div>
-        <div class="feature-card">
-          <div class="feature-icon">⚖️</div>
-          <h3>Human-in-the-Loop</h3>
-          <p>Revisa, corrige falsos positivos y añade detecciones manuales antes de compilar el documento definitivo.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- FASE 2: Revisión Humana de Detecciones -->
-    <section id="reviewSection" class="view-panel">
-      <div class="review-header">
-        <div>
-          <button id="btnBackToUpload" type="button" class="btn btn-secondary btn-sm">← Cargar otro</button>
-          <h2 id="docTitle" class="doc-title">Documento en Revisión</h2>
-          <div class="doc-meta" id="docMeta"></div>
-        </div>
-        <div class="summary-chips">
-          <div class="chip chip-total">Total: <strong id="chipTotal">0</strong></div>
-          <div class="chip chip-high">Alta: <strong id="chipHigh">0</strong></div>
-          <div class="chip chip-med">Media: <strong id="chipMed">0</strong></div>
-          <div class="chip chip-low">Baja: <strong id="chipLow">0</strong></div>
-        </div>
-      </div>
-
-      <div id="reviewProgress" class="progress-container review-progress" hidden aria-live="polite" role="status">
-        <div class="progress-bar-bg"><div class="progress-bar-fill indeterminate"></div></div>
-        <div class="progress-status-row">
-          <span class="spinner" aria-hidden="true"></span>
-          <span id="reviewProgressText" class="progress-text"></span>
-        </div>
-        <div id="reviewProgressElapsed" class="progress-elapsed"></div>
-      </div>
-
-      <div id="partialBanner" class="alert alert-warning" role="alert" hidden>
-        <strong>Análisis parcial</strong>
-        <p id="partialMessage"></p>
-        <button id="btnReanalyze" type="button" class="btn btn-outline btn-sm">Reintentar análisis</button>
-      </div>
-      <div id="ollamaDegradedBanner" class="alert alert-info" role="status" hidden>
-        <strong>Desambiguación contextual opcional no disponible</strong>
-        <p id="ollamaDegradedMessage"></p>
-      </div>
-      <div id="visualRedactionBanner" class="alert alert-danger" role="alert" hidden>
-        <strong id="visualRedactionTitle">Revisión requerida: anonimización bloqueada por seguridad</strong>
-        <p id="visualRedactionMessage"></p>
-      </div>
-      <div id="visualReadyBanner" class="alert alert-info" role="note" hidden>
-        <strong>Anonimización visual irreversible preparada</strong>
-        <p id="visualReadyMessage"></p>
-      </div>
-      <div id="ocrSummaryPanel" class="ocr-summary-panel" aria-label="Estado de extracción y OCR por página" hidden>
-        <div class="ocr-summary-header">
-          <strong>Estado de extracción y OCR por página</strong>
-          <div id="ocrSummaryChips" class="ocr-summary-chips"></div>
-        </div>
-        <ul id="ocrPagesList" class="ocr-pages-list"></ul>
-      </div>
-      <div id="limitationsBox" class="alert alert-info" hidden>
-        <strong>Avisos del análisis</strong>
-        <ul id="limitationsList"></ul>
-      </div>
-      <div id="reviewError" class="alert alert-danger" role="alert" hidden></div>
-      <div id="categorySummary" class="category-summary" aria-label="Entidades por categoría"></div>
-
-      <div class="review-layout">
-        <!-- Columna Izquierda: Tabla interactiva -->
-        <div class="table-container">
-          <div class="table-toolbar">
-            <div class="selection-controls">
-              <button id="btnSelectAll" class="btn btn-xs btn-outline">Seleccionar todos</button>
-              <button id="btnDeselectAll" class="btn btn-xs btn-outline">Deseleccionar todos</button>
+        <!-- Espacio de Trabajo de Dos Paneles Redimensionables -->
+        <div id="reviewWorkspace" class="review-workspace">
+          <!-- PANEL IZQUIERDO: Visor Documental -->
+          <section id="docViewerPanel" class="viewer-pane" aria-label="Visor del documento">
+            <div id="pdfToolbar" class="viewer-toolbar">
+              <div class="viewer-toolbar-group">
+                <button id="pdfPrevPage" type="button" class="btn btn-ghost btn-xs viewer-icon-btn" title="Página anterior" aria-label="Página anterior">‹</button>
+                <label class="viewer-page-box" aria-label="Página actual">
+                  <input id="pdfPageInput" type="number" min="1" value="1" class="viewer-page-input" aria-label="Número de página">
+                  <span id="pdfPageTotal" class="viewer-page-total">/ 0</span>
+                </label>
+                <button id="pdfNextPage" type="button" class="btn btn-ghost btn-xs viewer-icon-btn" title="Página siguiente" aria-label="Página siguiente">›</button>
+              </div>
+              <div class="viewer-toolbar-group">
+                <button id="pdfZoomOut" type="button" class="btn btn-ghost btn-xs viewer-icon-btn" title="Alejar" aria-label="Alejar">−</button>
+                <select id="pdfZoomSelect" class="select-input viewer-zoom-select" aria-label="Nivel de zoom">
+                  <option value="fit" selected>Ajustar al ancho</option>
+                  <option value="0.75">75%</option>
+                  <option value="1">100%</option>
+                  <option value="1.25">125%</option>
+                  <option value="1.5">150%</option>
+                  <option value="2">200%</option>
+                </select>
+                <button id="pdfZoomIn" type="button" class="btn btn-ghost btn-xs viewer-icon-btn" title="Acercar" aria-label="Acercar">+</button>
+                <button id="pdfFitWidth" type="button" class="btn btn-outline btn-xs" title="Ajustar al ancho de página">Ajustar</button>
+                <button id="pdfRotate" type="button" class="btn btn-outline btn-xs" title="Rotar documento 90 grados">Rotar 90°</button>
+              </div>
+              <span id="pdfViewerStatus" class="viewer-privacy-pill">Solo en navegador</span>
             </div>
-            <div class="filter-controls">
-              <select id="categoryFilter" class="select-input">
-                <option value="ALL">Todas las categorías</option>
-              </select>
-              <select id="confidenceFilter" class="select-input">
-                <option value="ALL">Todas las confianzas</option>
-                <option value="HIGH">Alta confianza</option>
-                <option value="MEDIUM">Media confianza</option>
-                <option value="LOW">Baja confianza</option>
-              </select>
+
+            <div id="pdfViewerStage" class="viewer-stage" tabindex="0" aria-label="Páginas del documento"></div>
+
+            <!-- Barra y Escenario para Vista Estructurada DOCX (solo local) -->
+            <div id="docxToolbar" class="viewer-toolbar" hidden>
+              <div class="viewer-toolbar-group">
+                <label class="viewer-page-box" for="docxSectionSelect">
+                  <span>Sección:</span>
+                  <select id="docxSectionSelect" class="select-input viewer-zoom-select" aria-label="Ir a sección del documento"></select>
+                </label>
+              </div>
+              <div class="viewer-toolbar-group">
+                <button id="docxZoomOut" type="button" class="btn btn-ghost btn-xs viewer-icon-btn" title="Reducir tamaño de texto" aria-label="Reducir tamaño de texto">A−</button>
+                <span id="docxZoomLabel" class="viewer-page-total">100%</span>
+                <button id="docxZoomIn" type="button" class="btn btn-ghost btn-xs viewer-icon-btn" title="Aumentar tamaño de texto" aria-label="Aumentar tamaño de texto">A+</button>
+              </div>
+              <span class="viewer-privacy-pill">Vista estructurada local</span>
             </div>
+
+            <div id="docxViewerStage" class="viewer-stage docx-stage" tabindex="0" aria-label="Vista estructurada del documento DOCX" hidden></div>
+
+            <div id="pdfEmptyState" class="viewer-empty-state" hidden>
+              <div class="empty-state">
+                <p id="pdfEmptyTitle" class="empty-state-title">Vista previa no disponible</p>
+                <p id="pdfEmptyDesc" class="empty-state-desc"></p>
+                <div id="pdfReattachWrap" class="viewer-reattach" hidden>
+                  <input id="pdfReattachInput" type="file" accept=".pdf" hidden>
+                  <button id="pdfReattachBtn" type="button" class="btn btn-secondary btn-sm">Vincular archivo local para previsualizar</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Divisor Redimensionable -->
+          <div
+            id="panelSplitter"
+            class="workspace-splitter"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Redimensionar paneles del documento y variables"
+            aria-valuemin="34"
+            aria-valuemax="74"
+            aria-valuenow="56"
+            tabindex="0"
+          >
+            <span class="splitter-grip" aria-hidden="true"></span>
           </div>
 
-          <table class="entities-table">
-            <thead>
-              <tr>
-                <th width="40"><input type="checkbox" id="masterCheckbox" checked aria-label="Seleccionar todas las detecciones"></th>
-                <th width="140">Categoría</th>
-                <th>Texto Detectado</th>
-                <th>Origen / validación</th>
-                <th width="110">Ubicación</th>
-                <th width="110">Confianza</th>
-                <th width="60">Acción</th>
-              </tr>
-            </thead>
-            <tbody id="entitiesTableBody">
+          <!-- PANEL DERECHO: Variables Detectadas y Acciones -->
+          <aside class="variables-pane" aria-label="Panel de variables detectadas">
+            <div class="variables-pane-header">
+              <div class="variables-pane-title-row">
+                <h3>Variables detectadas</h3>
+                <span id="reviewProgressPill" class="review-progress-pill">0 revisadas</span>
+              </div>
+              <button id="btnToggleManualForm" type="button" class="btn btn-secondary btn-xs">+ Añadir manual</button>
+            </div>
+
+            <!-- Formulario Compacto para Añadir Detección Manual -->
+            <div id="manualAddPanel" class="manual-add-panel" hidden>
+              <p id="manualCardHint" class="card-hint">¿Faltó algún dato sensible? Agrégalo para incluirlo en la anonimización:</p>
+              <div class="manual-form-grid">
+                <input type="text" id="manualText" class="text-input" placeholder="Texto exacto a anonimizar" aria-label="Texto exacto a anonimizar">
+                <select id="manualCategory" class="select-input" aria-label="Tipo de dato">
+                  <option value="PERSON">Persona / Nombre</option>
+                  <option value="ECUADOR_CEDULA">Cédula</option>
+                  <option value="ECUADOR_RUC">RUC</option>
+                  <option value="PASSPORT">Pasaporte</option>
+                  <option value="EMAIL">Correo electrónico</option>
+                  <option value="PHONE">Teléfono</option>
+                  <option value="CREDIT_CARD">Tarjeta bancaria</option>
+                  <option value="BANK_ACCOUNT">Cuenta bancaria</option>
+                  <option value="DATE_OF_BIRTH">Fecha de nacimiento</option>
+                  <option value="ADDRESS">Dirección física</option>
+                  <option value="IP_ADDRESS">Dirección IP</option>
+                  <option value="VEHICLE_PLATE">Placa vehicular</option>
+                  <option value="USERNAME">Usuario</option>
+                  <option value="MEDICAL_DATA">Dato médico</option>
+                  <option value="FINANCIAL_DATA">Dato financiero</option>
+                </select>
+              </div>
+              <div class="manual-form-actions">
+                <button id="btnCancelManual" type="button" class="btn btn-ghost btn-xs">Cerrar</button>
+                <button id="btnAddManual" type="button" class="btn btn-primary btn-xs">Agregar a la lista</button>
+              </div>
+            </div>
+
+            <!-- Búsqueda y Filtros -->
+            <div class="variables-toolbar">
+              <div class="search-field">
+                <input type="search" id="variableSearchInput" class="text-input search-input" placeholder="Buscar variable, texto o página…" aria-label="Buscar variables detectadas">
+              </div>
+              <div class="variables-filters-row">
+                <select id="categoryFilter" class="select-input" aria-label="Filtrar por categoría">
+                  <option value="ALL">Todas las categorías</option>
+                </select>
+                <select id="confidenceFilter" class="select-input" aria-label="Filtrar por confianza">
+                  <option value="ALL">Confianza: todas</option>
+                  <option value="HIGH">Alta</option>
+                  <option value="MEDIUM">Media</option>
+                  <option value="LOW">Baja</option>
+                </select>
+                <select id="statusFilter" class="select-input" aria-label="Filtrar por estado">
+                  <option value="ALL">Estado: todas</option>
+                  <option value="SELECTED">Incluidas</option>
+                  <option value="EXCLUDED">Excluidas</option>
+                  <option value="REVIEW">Por revisar</option>
+                  <option value="MANUAL">Manuales / Editadas</option>
+                </select>
+              </div>
+              <div class="variables-bulk-row">
+                <label class="master-chk-label">
+                  <input type="checkbox" id="masterCheckbox" checked aria-label="Seleccionar todas las detecciones">
+                  <span id="selectionCountLabel">0 seleccionadas</span>
+                </label>
+                <div class="selection-controls">
+                  <button id="btnSelectAll" type="button" class="btn btn-ghost btn-xs">Todas</button>
+                  <button id="btnDeselectAll" type="button" class="btn btn-ghost btn-xs">Ninguna</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Listado Agrupado Interactivo -->
+            <div id="entitiesTableBody" class="variables-list" role="list" aria-label="Lista de variables detectadas">
               <!-- Renderizado dinámico con JS -->
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Columna Derecha: Configuración de Estrategia y Entidad Manual -->
-        <aside class="sidebar-controls">
-          <!-- Tarjeta de Estrategia -->
-          <div class="control-card">
-            <h3>Estrategia de Anonimización</h3>
-            
-            <label class="strategy-option">
-              <input type="radio" name="strategy" value="REDACTION" checked>
-              <div>
-                <strong>Redacción (Recomendada)</strong>
-                <p>Sustituye por etiquetas fijas como <code>[CEDULA_ANONIMIZADO]</code>.</p>
-              </div>
-            </label>
-
-            <label class="strategy-option">
-              <input type="radio" name="strategy" value="PSEUDONYMIZATION">
-              <div>
-                <strong>Seudonimización</strong>
-                <p>Reemplaza por IDs consistentes: <code>PERSONA_001</code>, <code>PERSONA_002</code>.</p>
-              </div>
-            </label>
-
-            <label class="strategy-option">
-              <input type="radio" name="strategy" value="MASKING">
-              <div>
-                <strong>Enmascaramiento</strong>
-                <p>Oculta caracteres parcialmente: <code>u*****@mail.com</code>, <code>*******05</code>.</p>
-              </div>
-            </label>
-
-            <div class="input-group">
-              <label for="customPlaceholder">Texto de reemplazo personalizado (opcional):</label>
-              <input type="text" id="customPlaceholder" placeholder="Ej: [CONFIDENCIAL]">
             </div>
 
-            <label id="partialAckRow" class="ack-row" hidden>
-              <input type="checkbox" id="partialAck">
-              <span>Entiendo que el análisis fue parcial y que el resultado no es una anonimización completa.</span>
-            </label>
+            <!-- Pie Fijo: Estrategia y Acción Principal -->
+            <div class="variables-footer">
+              <details id="strategyDrawer" class="strategy-drawer">
+                <summary class="strategy-drawer-summary">
+                  <span>Estrategia: <strong id="strategySummaryLabel">Redacción</strong></span>
+                  <span class="strategy-drawer-toggle">Cambiar</span>
+                </summary>
+                <div class="strategy-drawer-body">
+                  <label class="strategy-option">
+                    <input type="radio" name="strategy" value="REDACTION" checked>
+                    <div>
+                      <strong>Redacción (Recomendada)</strong>
+                      <p>Sustituye por etiquetas fijas como <code>[CEDULA_ANONIMIZADO]</code>.</p>
+                    </div>
+                  </label>
 
-            <button id="btnExecuteAnonymization" type="button" class="btn btn-primary btn-block btn-lg">
-              🛡️ Anonimizar Documento
+                  <label class="strategy-option">
+                    <input type="radio" name="strategy" value="PSEUDONYMIZATION">
+                    <div>
+                      <strong>Seudonimización</strong>
+                      <p>Reemplaza por códigos consistentes: <code>PERSONA_001</code>, <code>PERSONA_002</code>.</p>
+                    </div>
+                  </label>
+
+                  <label class="strategy-option">
+                    <input type="radio" name="strategy" value="MASKING">
+                    <div>
+                      <strong>Enmascaramiento</strong>
+                      <p>Oculta parcialmente el texto: <code>u*****@mail.com</code>, <code>*******05</code>.</p>
+                    </div>
+                  </label>
+
+                  <div class="input-group strategy-placeholder-group">
+                    <label for="customPlaceholder">Texto de reemplazo personalizado (opcional)</label>
+                    <input type="text" id="customPlaceholder" placeholder="Ej: [CONFIDENCIAL]">
+                  </div>
+                </div>
+              </details>
+
+              <label id="partialAckRow" class="ack-row" hidden>
+                <input type="checkbox" id="partialAck">
+                <span>Entiendo que el análisis fue parcial y que el resultado no es una anonimización completa.</span>
+              </label>
+
+              <button id="btnExecuteAnonymization" type="button" class="btn btn-primary btn-block btn-lg">
+                Anonimizar documento
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- VISTA 3: Resultado y Descarga -->
+      <section id="resultSection" class="view-panel">
+        <div class="result-card">
+          <div id="resIcon" class="result-success-icon" aria-hidden="true">✓</div>
+          <h2 id="resTitle">Documento anonimizado</h2>
+          <p id="resLead">La verificación automática no encontró texto residual de los datos seleccionados. Revise el documento antes de utilizarlo o distribuirlo.</p>
+
+          <div class="audit-box">
+            <div class="audit-row">
+              <span>Estrategia aplicada</span>
+              <strong id="resStrategy">REDACTION</strong>
+            </div>
+            <div class="audit-row">
+              <span>Modo de redacción</span>
+              <strong id="resMode">Redacción digital nativa</strong>
+            </div>
+            <div class="audit-row">
+              <span>Elementos anonimizados</span>
+              <strong id="resCount">0</strong>
+            </div>
+            <div class="audit-row">
+              <span>Verificación independiente</span>
+              <strong class="text-success" id="resVerification">Superada</strong>
+            </div>
+          </div>
+
+          <div id="resPartial" class="alert alert-warning" role="alert" hidden>
+            <strong>Resultado no definitivo.</strong> El análisis fue parcial: este documento no debe considerarse completamente anonimizado.
+          </div>
+          <div id="resWarnings" class="warning-box" hidden></div>
+          <div id="resError" class="alert alert-danger" role="alert" hidden></div>
+
+          <div class="result-actions">
+            <button id="btnDownload" type="button" class="btn btn-primary btn-lg">
+              Descargar documento anonimizado
+            </button>
+            <button id="btnReset" type="button" class="btn btn-secondary btn-lg">
+              Procesar otro documento
             </button>
           </div>
-
-          <!-- Tarjeta para Añadir Manualmente -->
-          <div class="control-card">
-            <h3>Añadir Detección Manual</h3>
-            <p id="manualCardHint" class="card-hint">¿El motor no detectó algún dato sensible? Agrégalo manualmente:</p>
-            <div class="input-group">
-              <input type="text" id="manualText" placeholder="Texto exacto a anonimizar">
-            </div>
-            <div class="input-group">
-              <select id="manualCategory" class="select-input select-block">
-                <option value="PERSON">Persona / Nombre</option>
-                <option value="ECUADOR_CEDULA">Cédula</option>
-                <option value="ECUADOR_RUC">RUC</option>
-                <option value="EMAIL">Correo electrónico</option>
-                <option value="PHONE">Teléfono</option>
-                <option value="CREDIT_CARD">Tarjeta bancaria</option>
-                <option value="BANK_ACCOUNT">Cuenta bancaria</option>
-                <option value="ADDRESS">Dirección física</option>
-                <option value="MEDICAL_DATA">Dato médico</option>
-                <option value="FINANCIAL_DATA">Dato financiero</option>
-              </select>
-            </div>
-            <button id="btnAddManual" type="button" class="btn btn-outline btn-block btn-sm">+ Agregar a la lista</button>
-          </div>
-        </aside>
-      </div>
-    </section>
-
-    <!-- FASE 3: Descarga y Resultados -->
-    <section id="resultSection" class="view-panel">
-      <div class="result-card">
-        <div id="resIcon" class="result-success-icon">✓</div>
-        <h2 id="resTitle">Documento anonimizado</h2>
-        <p id="resLead">La verificación automática no encontró texto residual de las entidades seleccionadas. Revise el documento antes de utilizarlo o distribuirlo.</p>
-
-        <div class="audit-box">
-          <div class="audit-row">
-            <span>Estrategia Aplicada:</span>
-            <strong id="resStrategy">REDACTION</strong>
-          </div>
-          <div class="audit-row">
-            <span>Modo de Redacción:</span>
-            <strong id="resMode">Redacción digital nativa</strong>
-          </div>
-          <div class="audit-row">
-            <span>Entidades Anonimizadas:</span>
-            <strong id="resCount">0</strong>
-          </div>
-          <div class="audit-row">
-            <span>Verificación Posterior Independiente:</span>
-            <strong class="text-success" id="resVerification">Superada</strong>
-          </div>
         </div>
-
-        <div id="resPartial" class="alert alert-warning" role="alert" hidden>
-          <strong>Resultado no definitivo.</strong> El análisis fue parcial: este documento no debe considerarse completamente anonimizado.
-        </div>
-        <div id="resWarnings" class="warning-box" hidden></div>
-        <div id="resError" class="alert alert-danger" role="alert" hidden></div>
-
-        <div class="result-actions">
-          <button id="btnDownload" type="button" class="btn btn-primary btn-lg">
-            📥 Descargar documento anonimizado
-          </button>
-          <button id="btnReset" type="button" class="btn btn-secondary btn-lg">
-            Procesar Otro Documento
-          </button>
-        </div>
-      </div>
-    </section>
+      </section>
+    </div>
   </main>
 
   <footer class="app-footer">
     <div class="footer-container">
-      <span>AnonDoc v2.0 • Motor de Anonimización y Seguridad Documental</span>
-      <span>Privacidad por diseño • Sin telemetría de contenido</span>
+      <div class="footer-brand-note">
+        <strong>AnonDoc</strong> · Anonimización documental local para PDF y DOCX
+      </div>
+      <nav class="footer-nav" aria-label="Navegación del pie de página">
+        <a href="#inicio" data-landing-anchor="inicio">Inicio</a>
+        <a href="#como-funciona" data-landing-anchor="como-funciona">Cómo funciona</a>
+        <a href="#capacidades" data-landing-anchor="capacidades">Capacidades</a>
+        <a href="#privacidad-limites" data-landing-anchor="privacidad-limites">Privacidad y límites</a>
+        <a href="#app" id="footerOpenAppLink">Abrir aplicación</a>
+      </nav>
     </div>
   </footer>
 
+  <!-- Diálogo de confirmación accesible -->
+  <div id="confirmDialogBackdrop" class="modal-backdrop" hidden>
+    <div id="confirmDialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmDialogTitle" aria-describedby="confirmDialogMessage">
+      <h3 id="confirmDialogTitle" class="modal-title">Confirmar acción</h3>
+      <p id="confirmDialogMessage" class="modal-message"></p>
+      <div class="modal-actions">
+        <button id="confirmDialogCancel" type="button" class="btn btn-secondary btn-sm">Cancelar</button>
+        <button id="confirmDialogAccept" type="button" class="btn btn-primary btn-sm">Continuar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Región de notificaciones discretas (Toasts — parte superior derecha sin tapar controles) -->
+  <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+
+  <script src="/static/ui-components.js"></script>
+  <script src="/static/pdf-coords.js"></script>
+  <script src="/static/review-state.js"></script>
+  <script type="module" src="/static/pdf-viewer.mjs"></script>
+  <script type="module" src="/static/docx-viewer.mjs"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
